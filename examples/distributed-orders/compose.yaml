@@ -1,0 +1,44 @@
+x-fixture: &fixture
+  image: akira-distributed-fixture:local
+  build: .
+
+services:
+  broker:
+    image: apache/kafka:4.1.1
+    ports:
+      - "127.0.0.1:49092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@broker:29093
+      KAFKA_LISTENERS: EXTERNAL://:9092,INTERNAL://:29092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: EXTERNAL://127.0.0.1:49092,INTERNAL://broker:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: EXTERNAL:PLAINTEXT,INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "broker:29092", "--list"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+  api:
+    <<: *fixture
+    command: ["node", "service.mjs", "api"]
+    ports:
+      - "127.0.0.1:43139:43139"
+    depends_on:
+      broker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:43139/health').then(r => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+  worker:
+    <<: *fixture
+    command: ["node", "service.mjs", "worker"]
+    depends_on:
+      api:
+        condition: service_healthy

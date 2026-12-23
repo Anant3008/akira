@@ -1,0 +1,35 @@
+{
+  "actions": {
+    "submit-order": {
+      "kind": "http",
+      "method": "POST",
+      "url": "http://127.0.0.1:43139/orders/demo-run-001",
+      "publicFields": { "orderId": ["demo-run-001"] },
+      "identityFields": ["orderId"]
+    },
+    "observe-order-event": {
+      "kind": "kafka",
+      "broker": "127.0.0.1:49092",
+      "topic": "akira-demo-orders",
+      "match": { "field": "orderId", "equals": "demo-run-001" },
+      "publicFields": { "orderId": ["demo-run-001"], "event": ["OrderCreated"] },
+      "identityFields": ["orderId"]
+    },
+    "inspect-worker": {
+      "kind": "docker_inspect",
+      "container": "akira-distributed-worker-1"
+    },
+    "observe-worker-log": {
+      "kind": "docker_logs",
+      "container": "akira-distributed-worker-1",
+      "match": { "field": "orderId", "equals": "demo-run-001" },
+      "publicFields": { "orderId": ["demo-run-001"], "status": ["processed"] },
+      "identityFields": ["orderId"]
+    },
+    "observe-worker-events": {
+      "kind": "docker_events",
+      "container": "akira-distributed-worker-1",
+      "lookbackSeconds": 300
+    }
+  }
+}

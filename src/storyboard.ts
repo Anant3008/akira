@@ -10,6 +10,8 @@ const checkSchema = z.discriminatedUnion('type', [
     type: z.literal('value'),
     field: z.string().min(1).max(100).optional(),
     equals: scalar,
+  }).refine((check) => check.kind === 'http' || check.kind === 'terminal' || check.field !== undefined, {
+    message: 'This capture kind needs a field name for a value check.',
   }),
   z.strictObject({
     type: z.literal('shared_identifier'),
@@ -42,6 +44,7 @@ const captureSchema = z.object({
   exitCode: z.number().int().optional(),
   body: z.record(z.string(), scalar).nullish(),
   stdout: z.record(z.string(), scalar).nullish(),
+  fields: z.record(z.string(), scalar.nullable()).nullish(),
 });
 
 type Capture = { id: string; data: z.infer<typeof captureSchema> };
@@ -57,8 +60,8 @@ function checkResult(check: Check, captures: Map<string, Capture>) {
     const capture = captures.get(actionKey(check));
     if (!capture) return { passed: false, artifactIds: [], observed: null,
       reason: `Missing capture for ${actionKey(check)}.` };
-    const { status, exitCode, body, stdout } = capture.data;
-    const fields = check.kind === 'http' ? body : stdout;
+    const { status, exitCode, body, stdout, fields: captureFields } = capture.data;
+    const fields = check.kind === 'http' ? body : check.kind === 'terminal' ? stdout : captureFields;
     const observed = check.field === undefined ? (check.kind === 'http' ? status : exitCode)
       : fields && Object.hasOwn(fields, check.field) ? fields[check.field] : undefined;
     const passed = observed === check.equals;

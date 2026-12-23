@@ -65,7 +65,7 @@ In a new harness session, ask it to demonstrate how the order service returns `d
 3. Advance to `VERIFYING` and call `akira_verify_storyboard` with both capture artifact IDs. Use `akira_get_artifact` to inspect the returned verification report.
 4. For a complete or partial outcome, pass the verification report ID to `akira_advance_session` with phase `EDITING`. If the report is blocked, it preserves the failed checks and their available evidence. Return to `RECORDING` to capture again.
 
-A capture profile is a trusted local JSON file that defines which actions the harness can select. HTTP actions send GET requests to configured loopback endpoints without following redirects. Terminal actions run configured Node scripts directly, with fixed arguments and an empty inherited environment. Relative script paths resolve from the profile's directory. Use scripts you trust to finish without spawning background jobs.
+A capture profile is a trusted local JSON file that defines which actions the harness can select. HTTP actions default to GET and support a configured bodyless POST on a loopback endpoint. Neither follows redirects. Terminal actions run configured Node scripts directly, with fixed arguments and an empty inherited environment. Relative script paths resolve from the profile's directory. Use scripts you trust to finish without spawning background jobs.
 
 Capture actions stop after five seconds or at the session deadline, whichever comes first, and cap captured input at 16 KiB per response or subprocess stream. The saved record includes HTTP status or process exit code, timing, and selected top-level JSON fields. The profile explicitly names public fields and lists accepted strings or permits a number or boolean for a named field. Unapproved fields, raw output, headers and stderr text are discarded. If a body or stdout is outside the supported JSON object format, its saved value is `null`.
 
@@ -83,3 +83,21 @@ From `EDITING`, have the harness call `akira_compose_demo` with the session ID. 
 Akira saves `demo.mp4`, `storyboard.json`, `evidence.json`, `composition.json`, and `captions.srt` together under `.akira/exports/` or the corresponding directory under `AKIRA_DATA_DIR`. Partial videos visibly identify themselves and contain only verified scenes. The evidence file retains the full verification report and the captures referenced by its checks, including evidence for failed checks.
 
 The local renderer uses Remotion and its FFmpeg encoder to produce a 1280 × 720 H.264 video at 24 frames per second. This milestone supports silent exports of up to two minutes, with captions as a separate SRT file. Set `AKIRA_CHROME_PATH` in the MCP server environment to use an installed Chrome or Chromium binary. Otherwise Remotion can download a compatible browser on first use. Allow enough time for the harness tool call to finish. For example, set Codex's `tool_timeout_sec` for Akira to `240` for local rendering.
+
+## Capture a distributed order workflow
+
+After `npm ci` and `npm run build`, start the local example and register its separate capture profile:
+
+```sh
+docker compose -p akira-distributed -f examples/distributed-orders/compose.yaml up -d --build --wait
+codex mcp add akira-distributed --env AKIRA_CAPTURE_PROFILE="$PWD/examples/distributed-orders/actions.json" \
+  --env AKIRA_DATA_DIR="$PWD/.akira" -- node "$PWD/dist/server.js"
+```
+
+Ask the harness to use [the distributed storyboard](examples/distributed-orders/storyboard.json). In `RECORDING`, run the named `submit-order` HTTP action first, observe the `OrderCreated` event with `akira_capture_kafka`, then collect `inspect-worker`, `observe-worker-log`, and `observe-worker-events` with their corresponding `akira_capture_docker_*` tools. If the worker has yet to log the order, repeat the log capture. Verify all five artifacts together, then compose and render the eligible scenes.
+
+- Docker actions read one configured container's state, recent structured logs, or retained lifecycle events. They use `/var/run/docker.sock` by default, with `AKIRA_DOCKER_SOCKET` available for another local socket. The process needs access to that socket. Lifecycle capture covers a configured lookback rather than a live subscription.
+- Kafka observation starts a separate consumer group for one configured topic and searches its retained records during a bounded window. It disables automatic offset commits and disconnects after capture. This local adapter expects an unauthenticated broker advertising `127.0.0.1`. It records the matching public fields, topic, partition, and offset. Only a matching JSON message or log line supplies identifier evidence.
+- The fixture uses `demo-run-001`. Use a fresh fixture stack for a fresh run, or update the order ID in all matching actions in the profile before retrying against a broker that already contains the example message. Capture can find matching retained records, so reuse of an ID does not prove a new run.
+
+Stop and remove the example containers with `docker compose -p akira-distributed -f examples/distributed-orders/compose.yaml down -v` when finished with this disposable demo stack.

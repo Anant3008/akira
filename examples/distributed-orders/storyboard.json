@@ -1,0 +1,48 @@
+{
+  "title": "Follow one order through the API, Kafka, and a Docker worker",
+  "scenes": [
+    {
+      "id": "api-order",
+      "title": "Order accepted by the API",
+      "durationSeconds": 5,
+      "checks": [
+        { "type": "value", "kind": "http", "action": "submit-order", "equals": 202 }
+      ]
+    },
+    {
+      "id": "kafka-handoff",
+      "title": "Kafka contains an event for the submitted order",
+      "durationSeconds": 6,
+      "checks": [
+        { "type": "value", "kind": "kafka", "action": "observe-order-event", "field": "event", "equals": "OrderCreated" },
+        {
+          "type": "shared_identifier",
+          "left": { "kind": "http", "action": "submit-order", "field": "orderId" },
+          "right": { "kind": "kafka", "action": "observe-order-event", "field": "orderId" }
+        }
+      ]
+    },
+    {
+      "id": "worker-result",
+      "title": "The running worker reports processing the same order",
+      "durationSeconds": 7,
+      "checks": [
+        { "type": "value", "kind": "docker_inspect", "action": "inspect-worker", "field": "running", "equals": true },
+        { "type": "value", "kind": "docker_logs", "action": "observe-worker-log", "field": "status", "equals": "processed" },
+        {
+          "type": "shared_identifier",
+          "left": { "kind": "kafka", "action": "observe-order-event", "field": "orderId" },
+          "right": { "kind": "docker_logs", "action": "observe-worker-log", "field": "orderId" }
+        }
+      ]
+    },
+    {
+      "id": "worker-lifecycle",
+      "title": "Docker records the worker starting",
+      "durationSeconds": 4,
+      "checks": [
+        { "type": "value", "kind": "docker_events", "action": "observe-worker-events", "field": "lastAction", "equals": "start" }
+      ]
+    }
+  ]
+}

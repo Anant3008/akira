@@ -14,6 +14,8 @@
     "@modelcontextprotocol/server": "^2.6.0",
     "@remotion/bundler": "4.0.551",
     "@remotion/renderer": "4.0.551",
+    "dockerode": "^5.0.1",
+    "kafkajs": "^2.2.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "remotion": "4.0.551",
@@ -21,6 +23,7 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
+    "@types/dockerode": "^4.0.2",
     "@types/node": "^24.19.5",
     "@types/react": "^19.3.4",
     "typescript": "~5.9.3",

@@ -3,12 +3,15 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import { captureDocker } from './docker-capture.js';
+import { observeKafka } from './kafka-capture.js';
 
 const maxOutputBytes = 16 * 1024;
 const captureTimeoutMs = 5_000;
+const kafkaTimeoutMs = 12_000;
 
 export const actionNameSchema = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
-export const captureKindSchema = z.enum(['http', 'terminal']);
+export const captureKindSchema = z.enum(['http', 'terminal', 'docker_inspect', 'docker_logs', 'docker_events', 'kafka']);
 const publicFieldsSchema = z.record(
   z.string(), z.union([z.enum(['number', 'boolean']), z.array(z.string().max(200)).min(1)]),
 );
@@ -22,8 +25,12 @@ const filteredFields = {
   publicFields: publicFieldsSchema,
   identityFields: z.array(z.string()).default([]),
 };
+const match = z.strictObject({ field: z.string().min(1).max(100),
+  equals: z.union([z.string().max(200), z.number(), z.boolean()]) });
+const container = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
+
 const actionSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('http'), url: loopbackUrl,
+  z.strictObject({ kind: z.literal('http'), url: loopbackUrl, method: z.enum(['GET', 'POST']).default('GET'),
     ...filteredFields }),
   z.strictObject({
     kind: z.literal('terminal'),
@@ -31,6 +38,15 @@ const actionSchema = z.discriminatedUnion('kind', [
     args: z.array(z.string()).default([]),
     ...filteredFields,
   }),
+  z.strictObject({ kind: z.literal('docker_inspect'), container }),
+  z.strictObject({ kind: z.literal('docker_logs'), container, match, ...filteredFields }),
+  z.strictObject({ kind: z.literal('docker_events'), container,
+    lookbackSeconds: z.number().int().min(1).max(300).default(60) }),
+  z.strictObject({ kind: z.literal('kafka'), topic: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,248}$/),
+    broker: z.string().regex(/^127\.0\.0\.1:[0-9]{1,5}$/).refine((value) => {
+      const port = Number(value.split(':')[1]);
+      return port >= 1 && port <= 65535;
+    }), windowMs: z.number().int().min(250).max(8_000).default(4_000), match, ...filteredFields }),
 ]);
 
 const profileSchema = z.strictObject({ actions: z.record(actionNameSchema, actionSchema) });
@@ -75,13 +91,42 @@ async function readBody(body: Response['body']) {
 }
 
 async function captureHttp(action: Extract<Action, { kind: 'http' }>, signal: AbortSignal) {
-  const response = await fetch(action.url, { method: 'GET', redirect: 'manual', signal });
+  const response = await fetch(action.url, { method: action.method, redirect: 'manual', signal });
   const text = await readBody(response.body);
   return {
-    request: { method: 'GET', path: action.url.pathname },
+    request: { method: action.method, path: action.url.pathname },
     status: response.status,
     body: publicOutput(text, action.publicFields),
   };
+}
+
+function matchingFields(action: Extract<Action, { kind: 'kafka' | 'docker_logs' }>, text: string) {
+  const fields = publicOutput(text, action.publicFields);
+  return fields && Object.hasOwn(fields, action.match.field) && fields[action.match.field] === action.match.equals
+    ? fields : null;
+}
+
+async function runCapture(action: Action, cwd: string, signal: AbortSignal) {
+  switch (action.kind) {
+    case 'http': return captureHttp(action, signal);
+    case 'terminal': return captureTerminal(action, cwd, signal);
+    case 'docker_inspect': return captureDocker(action.container, 'docker_inspect', 0, signal);
+    case 'docker_events': return captureDocker(action.container, 'docker_events', action.lookbackSeconds, signal);
+    case 'docker_logs': {
+      const { container, logs } = await captureDocker(action.container, 'docker_logs', 0, signal);
+      for (const log of (logs ?? []).reverse()) {
+        const fields = matchingFields(action, log.text);
+        if (fields) return { container, stream: log.stream, fields };
+      }
+      return { container, stream: null, fields: null };
+    }
+    case 'kafka': {
+      const { topic, groupId, record } = await observeKafka(action.broker, action.topic, action.windowMs,
+        (text) => matchingFields(action, text), signal);
+      return { topic, groupId, fields: record?.value ?? null, partition: record?.partition ?? null,
+        offset: record?.offset ?? null, timestamp: record?.timestamp ?? null };
+    }
+  }
 }
 
 function captureTerminal(action: Extract<Action, { kind: 'terminal' }>, cwd: string, signal: AbortSignal) {
@@ -125,15 +170,17 @@ export function loadCaptureProfile(path: string | undefined) {
       if (!action || action.kind !== kind) throw new Error('No configured capture action matches this name and kind.');
       const remainingMs = deadlineAt - Date.now();
       if (remainingMs <= 0) throw new Error('Production session is timed_out.');
-      const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(Math.min(captureTimeoutMs, remainingMs))]);
+      const limit = action.kind === 'kafka' ? kafkaTimeoutMs : captureTimeoutMs;
+      const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(Math.min(limit, remainingMs))]);
       signal.throwIfAborted();
       const startedAt = new Date().toISOString();
       const started = performance.now();
-      const capture = action.kind === 'http' ? await captureHttp(action, signal) : await captureTerminal(action, cwd, signal);
+      const capture = await runCapture(action, cwd, signal);
       signal.throwIfAborted();
-      const output = ('body' in capture ? capture.body : capture.stdout) ?? {};
+      const output = ('body' in capture ? capture.body : 'stdout' in capture ? capture.stdout : capture.fields) ?? {};
+      const identityFields = 'identityFields' in action ? action.identityFields : [];
       const identifiers: Record<string, string | number> = {};
-      for (const key of action.identityFields) {
+      for (const key of identityFields) {
         if (!Object.hasOwn(output, key)) continue;
         const value: unknown = Reflect.get(output, key);
         if ((typeof value === 'string' && value.trim()) || typeof value === 'number') identifiers[key] = value;
