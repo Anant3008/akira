@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { maxBrowserFrames, maxBrowserVideoMs } from './media.js';
 import { explorationSchema, type Exploration } from './exploration.js';
 import { storyboardSchema } from './storyboard.js';
 
@@ -14,9 +15,15 @@ const reportSchema = z.object({
 });
 
 const rowSchema = z.object({ label: z.string(), value: z.string(), artifactIds: z.array(z.uuid()) });
+const panelSchema = z.object({
+  id: z.uuid(), source: z.enum(['http', 'terminal', 'docker', 'kafka', 'browser']),
+  title: z.string(), detail: z.string(), body: z.string(), frameCount: z.number().int().min(0).max(maxBrowserFrames),
+  recordingMs: z.number().int().min(1).max(maxBrowserVideoMs).optional(),
+});
 const sceneSchema = z.object({
   id: z.string(), heading: z.string(), startFrame: z.number().int().nonnegative(),
   durationInFrames: z.number().int().positive(), rows: z.array(rowSchema).min(1).max(8),
+  panels: z.array(panelSchema).optional(),
 });
 
 export const compositionSchema = z.object({
@@ -33,6 +40,39 @@ export const compositionSchema = z.object({
 export type DemoComposition = z.infer<typeof compositionSchema>;
 const fps = 24;
 const maxDurationSeconds = 120;
+type CaptureArtifact = { id: string; data: Record<string, unknown> };
+
+function evidencePanel({ id, data }: CaptureArtifact): z.infer<typeof panelSchema> | null {
+  const capture = z.object({ kind: z.string(), action: z.string(), path: z.string().optional(),
+    request: z.object({ method: z.string(), path: z.string() }).optional(), status: z.number().optional(),
+    exitCode: z.number().optional(), frameCount: panelSchema.shape.frameCount.default(0), recordingMs: panelSchema.shape.recordingMs,
+    container: z.string().optional(), stream: z.string().nullish(), topic: z.string().optional(),
+    partition: z.number().nullish(), offset: z.string().nullish(),
+    events: z.array(z.object({ action: z.string(), timestampSeconds: z.number() })).optional(),
+    body: z.record(z.string(), primitive).nullish(), stdout: z.record(z.string(), primitive).nullish(),
+    fields: z.record(z.string(), primitive.nullable()).nullish(),
+  }).parse(data);
+  const json = (value: unknown) => value == null ? '' : JSON.stringify(value, null, 2);
+  const panel = { id, title: capture.action, detail: '', body: '', frameCount: 0 };
+  switch (capture.kind) {
+    case 'browser': return { ...panel, source: 'browser', title: capture.path ?? capture.action,
+      detail: 'Playwright capture', body: json(capture.fields), frameCount: capture.frameCount, recordingMs: capture.recordingMs };
+    case 'http': return { ...panel, source: 'http',
+      title: capture.request ? `${capture.request.method} ${capture.request.path}` : capture.action,
+      detail: capture.status === undefined ? '' : `HTTP ${capture.status}`, body: json(capture.body) };
+    case 'terminal': return { ...panel, source: 'terminal', detail: `Exit ${capture.exitCode ?? 'unknown'}`, body: json(capture.stdout) };
+    case 'kafka': return { ...panel, source: 'kafka', title: capture.topic ?? capture.action,
+      detail: capture.offset == null ? '' : `Partition ${capture.partition} · Offset ${capture.offset}`, body: json(capture.fields) };
+    case 'docker_logs': return { ...panel, source: 'docker', title: capture.container ?? capture.action,
+      detail: capture.stream ? `Logs · ${capture.stream}` : 'Logs', body: json(capture.fields) };
+    case 'docker_inspect': return { ...panel, source: 'docker', title: capture.container ?? capture.action,
+      detail: 'Container state', body: json(capture.fields) };
+    case 'docker_events': return { ...panel, source: 'docker', title: capture.container ?? capture.action,
+      detail: 'Lifecycle events', body: capture.events?.map((event) =>
+        `${new Date(event.timestampSeconds * 1000).toISOString()}  ${event.action}`).join('\n') ?? '' };
+    default: return null;
+  }
+}
 
 export function verificationEvidenceIds(evidence: unknown): string[] {
   return Array.from(new Set(reportSchema.parse(evidence).scenes.flatMap((scene) => (
@@ -41,10 +81,11 @@ export function verificationEvidenceIds(evidence: unknown): string[] {
 }
 
 export function composeDemo(storyboardId: string, verificationId: string, plan: unknown, evidence: unknown,
-  architecture?: Exploration): DemoComposition {
+  architecture?: Exploration, captures: CaptureArtifact[] = []): DemoComposition {
   const storyboard = storyboardSchema.parse(plan);
   const report = reportSchema.parse(evidence);
   const scenes: DemoComposition['scenes'] = [];
+  const captured = new Map(captures.map((artifact) => [artifact.id, artifact]));
   if (Boolean(storyboard.explorationId) !== Boolean(architecture)) {
     throw new Error('Whole-project compositions require their submitted architecture overview.');
   }
@@ -69,7 +110,12 @@ export function composeDemo(storyboardId: string, verificationId: string, plan: 
       return { label: `${check.action} · ${field}`, value: String(observed), artifactIds };
     });
     const durationInFrames = scene.durationSeconds * fps;
-    scenes.push({ id: scene.id, heading: 'Verified observations', startFrame, durationInFrames, rows });
+    const panels = [...new Set(rows.flatMap((row) => row.artifactIds))].flatMap((id) => {
+      const artifact = captured.get(id);
+      const panel = artifact && evidencePanel(artifact);
+      return panel ? [panel] : [];
+    });
+    scenes.push({ id: scene.id, heading: 'Verified observations', startFrame, durationInFrames, rows, panels });
     startFrame += durationInFrames;
   }
   if (!scenes.length || startFrame > fps * maxDurationSeconds) {

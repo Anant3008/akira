@@ -84,6 +84,14 @@ Akira saves `demo.mp4`, `storyboard.json`, `evidence.json`, `composition.json`, 
 
 The local renderer uses Remotion and its FFmpeg encoder to produce a 1280 × 720 H.264 video at 24 frames per second. This milestone supports silent exports of up to two minutes, with captions as a separate SRT file. Set `AKIRA_CHROME_PATH` in the MCP server environment to use an installed Chrome or Chromium binary. Otherwise Remotion can download a compatible browser on first use. Allow enough time for the harness tool call to finish. For example, set Codex's `tool_timeout_sec` for Akira to `240` for local rendering.
 
+## Playwright browser capture
+
+The order fixture also serves a real browser page at `http://127.0.0.1:43137/`. Install the Playwright browser with `npx playwright install chromium`. To use installed Chrome, set `AKIRA_CHROME_PATH` and run `npx playwright install ffmpeg`. The capture uses system `ffmpeg` with VP9 encoding and `ffprobe` to crop the clip and read its duration. Submit [the browser storyboard](examples/orders/browser-storyboard.json) and add `akira_capture_browser` with `view-order` to the recording steps.
+
+`view-order` starts a Playwright screencast, clicks **Load order**, waits for the order details, then saves the recording. The profile fixes the page, region, click targets, text selectors, and optional CSS masks. The region must stay the same size and position in the same document during a recording. Capture uses a fresh browser context with same-origin GET requests, blocked service workers and WebSockets, and no redirect following. Use a trusted local demo page and mask private elements inside the selected region.
+
+Browser evidence consists of a continuous recording of the approved region and selected observed text. Akira embeds the recording in the video and includes the browser clip under `media/`. Terminal, Docker, HTTP, and Kafka panels render their captured structured output. To run the live browser test, set `AKIRA_CHROME_PATH` to Chrome or Chromium when running `npm test`.
+
 ## Capture a distributed order workflow
 
 After `npm ci` and `npm run build`, start the local example and register its separate capture profile:

@@ -6,6 +6,7 @@ import { bundle } from '@remotion/bundler';
 import { makeCancelSignal, renderMedia, selectComposition } from '@remotion/renderer';
 import { captions, compositionSchema, verificationEvidenceIds } from './composition.js';
 import { explorationArtifactSchema } from './exploration.js';
+import { browserFrameName, browserVideoName } from './media.js';
 import type { SessionStore } from './session-store.js';
 
 export const exportFiles = ['demo.mp4', 'storyboard.json', 'evidence.json', 'composition.json', 'captions.srt'];
@@ -16,11 +17,22 @@ const rootDir = fileURLToPath(new URL('..', import.meta.url));
 export async function renderDemo(store: SessionStore, sessionId: string, compositionId: string, requestSignal: AbortSignal) {
   const { data } = store.readArtifact(sessionId, compositionId);
   const composition = compositionSchema.parse(data);
+  const mediaFiles = new Map<string, { id: string; index?: number }>();
+  for (const scene of composition.scenes) {
+    for (const panel of scene.panels ?? []) {
+      if (panel.source !== 'browser') continue;
+      if (panel.recordingMs) mediaFiles.set(browserVideoName(panel.id), { id: panel.id });
+      else for (let index = 0; index < panel.frameCount; index++) {
+        mediaFiles.set(browserFrameName(panel.id, index), { id: panel.id, index });
+      }
+    }
+  }
+  const files = [...exportFiles, ...Array.from(mediaFiles.keys(), (name) => `media/${name}`)];
   requestSignal.throwIfAborted();
   const session = store.beginRender(sessionId, compositionId);
   const destination = store.exportPath(sessionId, compositionId);
-  if (exportFiles.every((file) => existsSync(join(destination, file)))) {
-    return store.finishRender(sessionId, compositionId);
+  if (files.every((file) => existsSync(join(destination, file)))) {
+    return { directory: store.finishRender(sessionId, compositionId), files };
   }
   if (session.status === 'completed' || existsSync(destination)) throw new Error('The completed export is missing files.');
 
@@ -41,6 +53,14 @@ export async function renderDemo(store: SessionStore, sessionId: string, composi
     signal.throwIfAborted();
     const staging = join(workspace, 'export');
     await mkdir(staging, { mode: 0o700 });
+    const media = join(staging, 'media');
+    if (mediaFiles.size) {
+      await mkdir(media, { mode: 0o700 });
+      for (const [name, { id, index }] of mediaFiles) {
+        const bytes = index === undefined ? store.readCaptureVideo(sessionId, id) : store.readCaptureImage(sessionId, id, index);
+        await writeFile(join(media, name), bytes);
+      }
+    }
     const json = (name: string, value: unknown) => writeFile(join(staging, name), JSON.stringify(value, null, 2) + '\n');
     await Promise.all([
       json('storyboard.json', storyboard.data),
@@ -49,6 +69,7 @@ export async function renderDemo(store: SessionStore, sessionId: string, composi
       writeFile(join(staging, 'captions.srt'), captions(composition)),
     ]);
     const serveUrl = await bundle({ entryPoint, rootDir, outDir: join(workspace, 'bundle'), enableCaching: false,
+      ...(mediaFiles.size && { publicDir: media }),
       onProgress: () => {}, onPublicDirCopyProgress: () => {} });
     signal.throwIfAborted();
     const inputProps = { composition };
@@ -58,7 +79,7 @@ export async function renderDemo(store: SessionStore, sessionId: string, composi
     await renderMedia({ serveUrl, composition: config, inputProps, cancelSignal, browserExecutable,
       outputLocation: join(staging, 'demo.mp4'), codec: 'h264', muted: true, logLevel: 'error', concurrency: 2 });
     signal.throwIfAborted();
-    return store.finishRender(sessionId, compositionId, staging);
+    return { directory: store.finishRender(sessionId, compositionId, staging), files };
   } finally {
     signal.removeEventListener('abort', cancel);
     await rm(workspace, { recursive: true, force: true });

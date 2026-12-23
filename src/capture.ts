@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import { maxBrowserFrames } from './media.js';
 import { captureDocker } from './docker-capture.js';
 import { observeKafka } from './kafka-capture.js';
 
@@ -11,7 +12,7 @@ const captureTimeoutMs = 5_000;
 const kafkaTimeoutMs = 12_000;
 
 export const actionNameSchema = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
-export const captureKindSchema = z.enum(['http', 'terminal', 'docker_inspect', 'docker_logs', 'docker_events', 'kafka']);
+export const captureKindSchema = z.enum(['http', 'terminal', 'docker_inspect', 'docker_logs', 'docker_events', 'kafka', 'browser']);
 const publicFieldsSchema = z.record(
   z.string(), z.union([z.enum(['number', 'boolean']), z.array(z.string().max(200)).min(1)]),
 );
@@ -28,9 +29,14 @@ const filteredFields = {
 const match = z.strictObject({ field: z.string().min(1).max(100),
   equals: z.union([z.string().max(200), z.number(), z.boolean()]) });
 const container = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
+const selector = z.string().trim().min(1).max(200);
 
 const actionSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('http'), url: loopbackUrl, method: z.enum(['GET', 'POST']).default('GET'),
+    ...filteredFields }),
+  z.strictObject({ kind: z.literal('browser'), url: loopbackUrl, region: selector,
+    mask: z.array(selector).max(16).default([]), fields: z.record(z.string().max(80), selector),
+    steps: z.array(z.strictObject({ click: selector, waitFor: selector.optional() })).max(maxBrowserFrames - 1).default([]),
     ...filteredFields }),
   z.strictObject({
     kind: z.literal('terminal'),
@@ -109,6 +115,10 @@ function matchingFields(action: Extract<Action, { kind: 'kafka' | 'docker_logs' 
 async function runCapture(action: Action, cwd: string, signal: AbortSignal) {
   switch (action.kind) {
     case 'http': return captureHttp(action, signal);
+    case 'browser': {
+      const { captureBrowser } = await import('./browser-capture.js');
+      return captureBrowser(action, (text) => publicOutput(text, action.publicFields), signal);
+    }
     case 'terminal': return captureTerminal(action, cwd, signal);
     case 'docker_inspect': return captureDocker(action.container, 'docker_inspect', 0, signal);
     case 'docker_events': return captureDocker(action.container, 'docker_events', action.lookbackSeconds, signal);
@@ -170,7 +180,7 @@ export function loadCaptureProfile(path: string | undefined) {
       if (!action || action.kind !== kind) throw new Error('No configured capture action matches this name and kind.');
       const remainingMs = deadlineAt - Date.now();
       if (remainingMs <= 0) throw new Error('Production session is timed_out.');
-      const limit = action.kind === 'kafka' ? kafkaTimeoutMs : captureTimeoutMs;
+      const limit = action.kind === 'kafka' || action.kind === 'browser' ? kafkaTimeoutMs : captureTimeoutMs;
       const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(Math.min(limit, remainingMs))]);
       signal.throwIfAborted();
       const startedAt = new Date().toISOString();
@@ -185,8 +195,11 @@ export function loadCaptureProfile(path: string | undefined) {
         const value: unknown = Reflect.get(output, key);
         if ((typeof value === 'string' && value.trim()) || typeof value === 'number') identifiers[key] = value;
       }
-      return { kind, action: name, startedAt, durationMs: Math.round(performance.now() - started),
-        ...capture, identifiers };
+      const { recording, ...evidence } = 'recording' in capture ? capture : { ...capture, recording: undefined };
+      return {
+        recording,
+        data: { kind, action: name, startedAt, durationMs: Math.round(performance.now() - started), ...evidence, identifiers },
+      };
     },
   };
 }

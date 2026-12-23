@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { maxBrowserFrames, maxBrowserVideoBytes, maxBrowserVideoMs } from './media.js';
 
 export const idSchema = z.uuid();
 const phaseSchema = z.enum([
@@ -215,11 +216,15 @@ export class SessionStore {
   }
 
   saveArtifact(sessionId: string, label: string, data: Artifact['data'], options: {
-    phase?: NextPhase; source?: Artifact['source']; recordingAttempt?: number;
+    phase?: NextPhase; source?: Artifact['source']; recordingAttempt?: number; recording?: Buffer;
   } = {}): string {
     const id = randomUUID();
     const body = JSON.stringify({ id, label, data, source: options.source });
     if (Buffer.byteLength(body) > maxArtifactBytes) throw new Error('An artifact may be at most 256 KiB.');
+    const recording = options.recording;
+    if (recording && recording.length > maxBrowserVideoBytes) {
+      throw new Error('Browser media exceeds the capture limits.');
+    }
 
     return this.withActiveSession(sessionId, (session) => {
       if (options.phase && session.phase !== options.phase) {
@@ -231,14 +236,42 @@ export class SessionStore {
       const directory = this.artifactDirectory(sessionId);
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       const temporaryPath = join(directory, `${id}.tmp`);
+      const media = join(directory, `${id}.media`);
       try {
+        if (recording) {
+          mkdirSync(media, { mode: 0o700 });
+          writeFileSync(join(media, 'screen.webm'), recording, {
+            flag: 'wx', mode: 0o600, flush: true,
+          });
+        }
         writeFileSync(temporaryPath, body, { mode: 0o600, flag: 'wx', flush: true });
         renameSync(temporaryPath, join(directory, `${id}.json`));
+      } catch (error) {
+        if (recording) rmSync(media, { recursive: true, force: true });
+        throw error;
       } finally {
         rmSync(temporaryPath, { force: true });
       }
       return id;
     });
+  }
+
+  readCaptureVideo(sessionId: string, artifactId: string): Buffer {
+    const artifact = this.readArtifact(sessionId, artifactId);
+    if (artifact.source !== 'capture' || artifact.data.kind !== 'browser' ||
+        !z.number().int().min(1).max(maxBrowserVideoMs).safeParse(artifact.data.recordingMs).success) {
+      throw new Error('Browser video is outside the capture artifact.');
+    }
+    return readFileSync(join(this.artifactDirectory(sessionId), `${artifact.id}.media`, 'screen.webm'));
+  }
+
+  readCaptureImage(sessionId: string, artifactId: string, index: number): Buffer {
+    const artifact = this.readArtifact(sessionId, artifactId);
+    const count = z.number().int().min(1).max(maxBrowserFrames).parse(artifact.data.frameCount);
+    if (artifact.source !== 'capture' || artifact.data.kind !== 'browser' || !Number.isInteger(index) || index < 0 || index >= count) {
+      throw new Error('Browser frame is outside the capture artifact.');
+    }
+    return readFileSync(join(this.artifactDirectory(sessionId), `${artifact.id}.media`, `${index}.png`));
   }
 
   readArtifact(sessionId: string, id: string): Artifact {

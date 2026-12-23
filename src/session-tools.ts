@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { actionNameSchema, captureKindSchema, loadCaptureProfile } from './capture.js';
-import { composeDemo } from './composition.js';
+import { composeDemo, verificationEvidenceIds } from './composition.js';
 import { explorationArtifactSchema, explorationSchema, validateExploration, validateProjectStoryboard } from './exploration.js';
 import { inspectRepository } from './repository.js';
 import { artifactSchema, idSchema, nextPhaseSchema, sessionSchema, SessionStore } from './session-store.js';
@@ -167,7 +167,8 @@ export function registerSessionTools(server: McpServer) {
     const plan = storyboardSchema.parse(storyboard.data);
     const architecture = plan.explorationId
       ? explorationArtifactSchema.parse(sessions().readArtifact(sessionId, plan.explorationId).data).exploration : undefined;
-    const composition = composeDemo(storyboard.id, verification.id, plan, verification.data, architecture);
+    const captures = verificationEvidenceIds(verification.data).map((id) => sessions().readArtifact(sessionId, id));
+    const composition = composeDemo(storyboard.id, verification.id, plan, verification.data, architecture, captures);
     return result({ artifactId: sessions().saveArtifact(sessionId, 'Composition', composition, {
       phase: 'EDITING', source: 'composition',
     }) });
@@ -178,9 +179,8 @@ export function registerSessionTools(server: McpServer) {
     inputSchema: sessionRef.extend({ compositionId: idSchema }),
     outputSchema: z.object({ directory: z.string(), files: z.array(z.string()) }),
   }, async ({ sessionId, compositionId }, { mcpReq }) => {
-    const { exportFiles, renderDemo } = await import('./render.js');
-    const directory = await renderDemo(sessions(), sessionId, compositionId, mcpReq.signal);
-    return result({ directory, files: exportFiles });
+    const { renderDemo } = await import('./render.js');
+    return result(await renderDemo(sessions(), sessionId, compositionId, mcpReq.signal));
   });
 
   server.registerTool('akira_list_capture_actions', {
@@ -201,10 +201,10 @@ export function registerSessionTools(server: McpServer) {
         throw new Error('Capturing requires an active session in the RECORDING phase.');
       }
       if (!session.storyboardId) throw new Error('Return to EXPLORING and submit a storyboard before recording.');
-      const evidence = await profile().run(action, kind, session.deadlineAt, mcpReq.signal);
+      const { recording, data: evidence } = await profile().run(action, kind, session.deadlineAt, mcpReq.signal);
       const data = artifactSchema.shape.data.parse({ ...evidence, storyboardId: session.storyboardId });
       return result({ artifactId: sessions().saveArtifact(sessionId, action, data, {
-        phase: 'RECORDING', source: 'capture', recordingAttempt: session.recordingAttempt,
+        phase: 'RECORDING', source: 'capture', recordingAttempt: session.recordingAttempt, recording,
       }) });
     });
   }

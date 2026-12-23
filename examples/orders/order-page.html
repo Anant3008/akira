@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Order desk</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #e7e5df; color: #142b3d; font: 18px/1.45 system-ui, sans-serif; }
+    main { max-width: 1040px; min-height: 536px; margin: 30px auto; padding: 34px 46px; background: #f9f8f3; border: 1px solid #cbcdca; }
+    header { padding-bottom: 13px; border-bottom: 2px solid #28445b; display: flex; align-items: center; justify-content: space-between; }
+    header strong { font: 700 24px Georgia, serif; }
+    header span { font-size: 14px; color: #52677a; }
+    h1 { font: 700 48px/1.1 Georgia, serif; margin: 28px 0 12px; }
+    p { margin: 8px 0; color: #52677a; }
+    button { margin: 16px 0; padding: 10px 18px; font: inherit; color: white; background: #234c6d; border: 0; border-radius: 4px; }
+    button:focus-visible { outline: 3px solid #c68534; outline-offset: 3px; }
+    dl { margin: 0; padding: 18px 20px; background: #e9edf0; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; }
+    dl[hidden] { display: none; }
+    dl:not([hidden]) { animation: reveal 480ms ease-out both; }
+    @keyframes reveal { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+    dt { font-size: 14px; color: #52677a; }
+    dd { margin: 2px 0 0; font: 700 23px ui-monospace, monospace; }
+    #internal { margin-top: 10px; width: fit-content; font: 14px ui-monospace, monospace; }
+  </style>
+</head>
+<body>
+  <main id="order-screen">
+    <header><strong>Order desk</strong><span>Sample workspace</span></header>
+    <h1>Order lookup</h1>
+    <p>Load the sample order from the local API.</p>
+    <button id="load-order" type="button">Load order</button>
+    <p id="notice" role="status"></p>
+    <dl id="order-details" hidden>
+      <div><dt>Order ID</dt><dd id="order-id"></dd></div>
+      <div><dt>Status</dt><dd id="order-status"></dd></div>
+      <div><dt>Items</dt><dd id="item-count"></dd></div>
+    </dl>
+    <p id="internal" hidden></p>
+  </main>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    byId('load-order').addEventListener('click', async () => {
+      try {
+        const response = await fetch('/orders/demo-order');
+        if (!response.ok) throw new Error('Order unavailable');
+        const order = await response.json();
+        byId('order-id').textContent = order.id;
+        byId('order-status').textContent = order.status;
+        byId('item-count').textContent = order.itemCount;
+        byId('internal').textContent = order.internalReference;
+        byId('internal').hidden = false;
+        byId('order-details').hidden = false;
+      } catch {
+        byId('notice').textContent = 'The order could not be loaded.';
+      }
+    });
+  </script>
+</body>
+</html>

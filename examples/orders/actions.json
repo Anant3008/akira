@@ -1,5 +1,15 @@
 {
   "actions": {
+    "view-order": {
+      "kind": "browser",
+      "url": "http://127.0.0.1:43137/",
+      "region": "#order-screen",
+      "mask": ["#internal"],
+      "steps": [{ "click": "#load-order", "waitFor": "#order-details" }],
+      "fields": { "id": "#order-id", "status": "#order-status", "items": "#item-count" },
+      "publicFields": { "id": ["demo-order"], "status": ["paid"], "items": ["2"] },
+      "identityFields": ["id"]
+    },
     "get-order": {
       "kind": "http",
       "url": "http://127.0.0.1:43137/orders/demo-order",

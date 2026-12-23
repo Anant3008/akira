@@ -1,0 +1,31 @@
+{
+  "title": "Load an order in the browser and match it to the API and terminal",
+  "scenes": [
+    {
+      "id": "browser-order",
+      "title": "Load the order in the browser",
+      "durationSeconds": 5,
+      "checks": [
+        { "type": "value", "kind": "browser", "action": "view-order", "field": "status", "equals": "paid" },
+        {
+          "type": "shared_identifier",
+          "left": { "kind": "browser", "action": "view-order", "field": "id" },
+          "right": { "kind": "http", "action": "get-order", "field": "id" }
+        }
+      ]
+    },
+    {
+      "id": "terminal-order",
+      "title": "Read the same order from the CLI",
+      "durationSeconds": 5,
+      "checks": [
+        { "type": "value", "kind": "terminal", "action": "show-order", "equals": 0 },
+        {
+          "type": "shared_identifier",
+          "left": { "kind": "terminal", "action": "show-order", "field": "id" },
+          "right": { "kind": "http", "action": "get-order", "field": "id" }
+        }
+      ]
+    }
+  ]
+}
