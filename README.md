@@ -11,6 +11,21 @@ npm ci
 npm run build
 ```
 
+## Set up Akira on this laptop
+
+From a fresh checkout, install dependencies and build the CLI and MCP server:
+
+```sh
+npm ci
+npm run build
+node dist/cli.js doctor
+node dist/cli.js init --harness codex
+```
+
+`doctor` checks the local prerequisites. `init` prints a Codex MCP registration command to review and run. Use `--harness claude` for Claude Code. Both commands accept `--project`, `--data-dir`, `--profile`, and `--chrome` to set the project and local capture configuration. The project defaults to the current directory, and Akira's data defaults to `.akira` inside it. For example, add a profile with `--profile examples/orders/actions.json` to include it in the printed registration command.
+
+The npm package is private while Akira is under development, so `npx akira` is not available yet. The `akira` executable is wired for a future npm release; until then, run it with `node dist/cli.js` from the checkout.
+
 `npm test` builds the server and runs the stdio integration test.
 
 ## Connect a harness
