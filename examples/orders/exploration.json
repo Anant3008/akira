@@ -1,0 +1,24 @@
+{
+  "purpose": "Expose a sample order through an HTTP API and a terminal view.",
+  "audience": "Developers learning the order example",
+  "durationSeconds": 24,
+  "overviewSeconds": 6,
+  "components": [
+    { "id": "api", "label": "Order HTTP API", "files": ["orders.mjs"] },
+    { "id": "cli", "label": "Order CLI", "files": ["orders.mjs"] },
+    { "id": "fixture", "label": "Sample order data", "files": ["orders.mjs"] }
+  ],
+  "relationships": [
+    { "from": "api", "to": "fixture", "label": "Reads the sample order", "files": ["orders.mjs"] },
+    { "from": "cli", "to": "fixture", "label": "Reads the sample order", "files": ["orders.mjs"] }
+  ],
+  "workflows": [
+    {
+      "id": "read-order",
+      "label": "Look up an order over HTTP and in the CLI",
+      "reason": "Shows the core behavior and links both views to the same order ID.",
+      "actions": [{ "kind": "http", "name": "get-order" }, { "kind": "terminal", "name": "show-order" }]
+    }
+  ],
+  "selectedWorkflowIds": ["read-order"]
+}

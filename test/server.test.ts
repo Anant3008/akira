@@ -16,7 +16,8 @@ const millisecondsPerSecond = 1000;
 const idResult = z.object({ id: z.uuid() });
 const artifactIdResult = z.object({ artifactId: z.uuid() });
 
-async function withServer(action: (client: Client) => Promise<void>, dataDir?: string, captureProfile?: string) {
+async function withServer(action: (client: Client) => Promise<void>, dataDir?: string, captureProfile?: string,
+  projectRoot?: string) {
   const client = new Client({ name: 'akira-test', version: '0.1.0' });
 
   try {
@@ -26,6 +27,7 @@ async function withServer(action: (client: Client) => Promise<void>, dataDir?: s
       env: {
         ...(dataDir && { AKIRA_DATA_DIR: dataDir }),
         ...(captureProfile && { AKIRA_CAPTURE_PROFILE: captureProfile }),
+        ...(projectRoot && { AKIRA_PROJECT_ROOT: projectRoot }),
       },
     }));
     await action(client);
@@ -122,7 +124,7 @@ test('keeps timed-out sessions readable and prevents further progress', async ()
   }
 });
 
-test('builds a composition from verified HTTP and terminal captures', async () => {
+test('builds a whole-project composition with cited architecture and verified runtime scenes', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'akira-capture-'));
   const privateValue = 'fixture-private-value';
   const id = 'demo-order';
@@ -142,6 +144,8 @@ test('builds a composition from verified HTTP and terminal captures', async () =
     if (!address || typeof address === 'string') throw new Error('Expected a local TCP listener.');
     const profile = join(dataDir, 'capture-profile.json');
     const script = fileURLToPath(new URL('../examples/orders/orders.mjs', import.meta.url));
+    await writeFile(join(dataDir, 'README.md'), '# Order project\nHTTP and terminal views of the order.\n');
+    await writeFile(join(dataDir, 'compose.yaml'), 'services:\n  broker:\n    image: kafka\n  worker:\n    depends_on: [broker]\n');
     const publicFields = { id: [id], status: ['paid'], itemCount: 'number' };
     const identityFields = ['id'];
     await writeFile(profile, JSON.stringify({ actions: {
@@ -162,16 +166,35 @@ test('builds a composition from verified HTTP and terminal captures', async () =
       expect(requests).toBe(0);
 
       await client.callTool({ name: 'akira_advance_session', arguments: { sessionId, phase: 'EXPLORING' } });
+      const inventory = await client.callTool({ name: 'akira_inspect_repository', arguments: { sessionId } });
+      const { artifactId: repositoryId } = artifactIdResult.parse(inventory.structuredContent);
+      expect((await client.callTool({ name: 'akira_get_artifact', arguments: { sessionId, artifactId: repositoryId } }))
+        .structuredContent).toMatchObject({ source: 'repository', data: { compose: [{ path: 'compose.yaml', services: [
+          { name: 'broker', dependsOn: [] }, { name: 'worker', dependsOn: ['broker'] },
+        ] }] } });
+      const workflowId = 'show-order';
+      const exploration = await client.callTool({ name: 'akira_submit_exploration', arguments: { sessionId, repositoryId,
+        exploration: {
+          purpose: 'Expose the order through two interfaces', audience: 'Developers', durationSeconds: 10, overviewSeconds: 5,
+          components: [{ id: 'api', label: 'HTTP API', files: ['README.md'] },
+            { id: 'cli', label: 'Order CLI', files: ['README.md'] }],
+          relationships: [], workflows: [{ id: workflowId, label: 'Read order', reason: 'Primary use case',
+            actions: [{ kind: 'http', name: 'get-order' }, { kind: 'terminal', name: 'show-order' }] }],
+          selectedWorkflowIds: [workflowId],
+        },
+      } });
+      const { artifactId: explorationId } = artifactIdResult.parse(exploration.structuredContent);
       const noStoryboard = await client.callTool({
         name: 'akira_advance_session', arguments: { sessionId, phase: 'PLANNED' },
       });
       expect(noStoryboard.isError).toBe(true);
       const storyboard = await client.callTool({ name: 'akira_submit_storyboard', arguments: { sessionId, storyboard: {
         title: 'Display the demo order',
+        explorationId,
         scenes: [
-          { id: 'http-order', title: 'HTTP lookup succeeds', durationSeconds: 1,
+          { id: 'http-order', workflowId, title: 'HTTP lookup succeeds', durationSeconds: 1,
             checks: [{ type: 'value', kind: 'http', action: 'get-order', equals: 200 }] },
-          { id: 'same-order', title: 'The CLI displays the same order', durationSeconds: 1,
+          { id: 'same-order', workflowId, title: 'The CLI displays the same order', durationSeconds: 1,
             checks: [{ type: 'shared_identifier',
               left: { kind: 'http', action: 'get-order', field: 'id' },
               right: { kind: 'terminal', action: 'show-order', field: 'id' } }] },
@@ -240,6 +263,10 @@ test('builds a composition from verified HTTP and terminal captures', async () =
       expect((await enterEditing(partialId)).isError).toBe(true);
       const complete = await verify([httpId, terminalId]);
       expect(complete.structuredContent).toMatchObject({ outcome: 'complete' });
+      const incompleteCoverage = await client.callTool({ name: 'akira_verify_storyboard', arguments: {
+        sessionId, artifactIds: [httpId, terminalId], coverageGap: 'Queue processing was unavailable in this environment.',
+      } });
+      expect(incompleteCoverage.structuredContent).toMatchObject({ outcome: 'partial' });
       const { artifactId: verificationId } = artifactIdResult.parse(complete.structuredContent);
       expect((await enterEditing(verificationId)).structuredContent).toMatchObject({ phase: 'EDITING', verificationId });
       const bypass = await client.callTool({
@@ -251,9 +278,11 @@ test('builds a composition from verified HTTP and terminal captures', async () =
         sessionId, ...artifactIdResult.parse(composition.structuredContent),
       } });
       expect(saved.structuredContent).toMatchObject({ source: 'composition', data: {
-        outcome: 'complete', verificationId, scenes: [{ startFrame: 0 }, { startFrame: 24 }],
+        outcome: 'complete', verificationId, explorationId,
+        overview: { durationInFrames: 120, components: [{ id: 'api' }, { id: 'cli' }] },
+        scenes: [{ startFrame: 120 }, { startFrame: 144 }],
       } });
-    }, dataDir, profile);
+    }, dataDir, profile, dataDir);
   } finally {
     httpServer.close();
     await rm(dataDir, { recursive: true, force: true });

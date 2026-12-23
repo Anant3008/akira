@@ -45,7 +45,7 @@ export const artifactSchema = z.object({
   id: idSchema,
   label: z.string().trim().min(1).max(100),
   data: z.record(z.string(), z.json()),
-  source: z.enum(['storyboard', 'capture', 'verification', 'composition']).optional(),
+  source: z.enum(['storyboard', 'capture', 'verification', 'composition', 'repository', 'exploration']).optional(),
 });
 
 type Artifact = z.infer<typeof artifactSchema>;
@@ -121,11 +121,16 @@ export class SessionStore {
     return this.withActiveSession(id, (session, now) => {
       const replanLegacy = phase === 'EXPLORING' && !session.storyboardId &&
         ['PLANNED', 'RECORDING', 'VERIFYING'].includes(session.phase);
+      const replanProject = phase === 'EXPLORING' && session.workflow === null && session.phase === 'VERIFYING';
       if (phase === 'RENDERING' || phase === 'COMPLETED') throw new Error('Use akira_render_demo to render and complete a session.');
-      if (!replanLegacy && !transitions[session.phase].includes(phase)) {
+      if (!replanLegacy && !replanProject && !transitions[session.phase].includes(phase)) {
         throw new Error(`Cannot move a session from ${session.phase} to ${phase}.`);
       }
       let { storyboardId, verificationId, recordingAttempt } = session;
+      if (replanProject) {
+        storyboardId = null;
+        verificationId = null;
+      }
       if (phase === 'PLANNED') {
         if (!artifactId || this.readArtifact(id, artifactId).source !== 'storyboard') {
           throw new Error('Entering PLANNED requires a submitted storyboard artifact from this session.');

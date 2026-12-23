@@ -33,7 +33,7 @@ The harness starts Node and exchanges MCP messages with Akira over standard inpu
 
 ## Production sessions
 
-A production session tracks one demo. Use `akira_create_session` with a `workflow` such as `Show what happens when an order is created`. The field records the intended workflow for the harness. The tool returns a session ID and a deadline. Sessions default to one hour, and the `timeoutSeconds` input accepts one second through 24 hours.
+A production session tracks one demo. Use `akira_create_session` with a `workflow` such as `Show what happens when an order is created`. Omit the field for a whole-project demo. The tool returns a session ID and a deadline. Sessions default to one hour, and the `timeoutSeconds` input accepts one second through 24 hours.
 
 1. Pass the session ID and `EXPLORING` to `akira_advance_session`.
 2. Use `akira_save_artifact` with the ID, a label, and a JSON object to save notes from exploration. Save only data suitable for local storage. Each artifact can be up to 256 KiB.
@@ -101,3 +101,18 @@ Ask the harness to use [the distributed storyboard](examples/distributed-orders/
 - The fixture uses `demo-run-001`. Use a fresh fixture stack for a fresh run, or update the order ID in all matching actions in the profile before retrying against a broker that already contains the example message. Capture can find matching retained records, so reuse of an ID does not prove a new run.
 
 Stop and remove the example containers with `docker compose -p akira-distributed -f examples/distributed-orders/compose.yaml down -v` when finished with this disposable demo stack.
+
+## Whole-project demos and Codex subagents
+
+Register Akira with `AKIRA_PROJECT_ROOT` set to the absolute path of the trusted repository to explore. It defaults to the server's working directory. The capture profile still supplies the executable workflows. For a whole-project demo, omit `workflow` when creating a session.
+
+1. In `EXPLORING`, call `akira_inspect_repository`. It inventories relevant files and reads Docker Compose service names and `depends_on` relationships. It skips hidden paths and symlinks and reports when its scan limits were reached. The inventory is static evidence.
+2. Submit the source-cited components, relationships, and candidate workflows with `akira_submit_exploration`. Select workflows based on the audience, requested duration, prominence in the project, and available capture actions. An exploration with no capturable representative workflow can be saved before stopping.
+3. Give `akira_submit_storyboard` the final `explorationId` and give each runtime scene its selected `workflowId`. Akira checks that every selected workflow has a scene, that scenes use actions assigned to their workflows, and that the architecture overview and scenes fit the time budget.
+4. Capture and verify as usual. The export prepends an architecture overview labeled as inferred from repository analysis, and `evidence.json` preserves the inventory and exploration alongside verified runtime evidence.
+
+If a selected workflow is blocked, a whole-project session can return from `VERIFYING` to `EXPLORING` to select a substitute and submit a new storyboard. Capture new evidence for that storyboard. A `coverageGap` in `akira_verify_storyboard` labels the outcome partial when a core capability remains unverified and the available scenes leave the project coverage incomplete.
+
+For a small reproducible example, run the order fixture with `AKIRA_PROJECT_ROOT` pointing at `examples/orders/`. Submit [its exploration](examples/orders/exploration.json) and reuse [its storyboard](examples/orders/storyboard.json) with the returned `explorationId` and `workflowId: "read-order"` on both scenes.
+
+For Codex, place the [three role files](harnesses/codex/agents/) in the target project's `.codex/agents/` and the [Director skill](harnesses/codex/skills/akira-demo/) in its `.agents/skills/akira-demo/`. Register Akira in the parent harness session so that subagents can access it. In a trusted project, ask Codex to use `$akira-demo` and delegate to `akira-explorer`, `akira-producer`, and `akira-reviewer`. The parent stays responsible for stage changes and rendering. The roles hand off session and artifact IDs through the shared Akira server. The skill also describes the same workflow for a single agent.

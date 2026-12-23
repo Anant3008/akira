@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { explorationSchema, type Exploration } from './exploration.js';
 import { storyboardSchema } from './storyboard.js';
 
 const primitive = z.union([z.string(), z.number(), z.boolean()]);
@@ -21,6 +22,10 @@ const sceneSchema = z.object({
 export const compositionSchema = z.object({
   title: z.string(), outcome: reportSchema.shape.outcome, totalScenes: z.number().int().positive(),
   storyboardId: z.uuid(), verificationId: z.uuid(),
+  explorationId: z.uuid().optional(),
+  overview: explorationSchema.pick({ purpose: true, components: true, relationships: true }).extend({
+    durationInFrames: z.number().int().positive(),
+  }).optional(),
   fps: z.literal(24), width: z.literal(1280), height: z.literal(720),
   durationInFrames: z.number().int().positive(), scenes: z.array(sceneSchema).min(1),
 });
@@ -35,11 +40,19 @@ export function verificationEvidenceIds(evidence: unknown): string[] {
   ))));
 }
 
-export function composeDemo(storyboardId: string, verificationId: string, plan: unknown, evidence: unknown): DemoComposition {
+export function composeDemo(storyboardId: string, verificationId: string, plan: unknown, evidence: unknown,
+  architecture?: Exploration): DemoComposition {
   const storyboard = storyboardSchema.parse(plan);
   const report = reportSchema.parse(evidence);
   const scenes: DemoComposition['scenes'] = [];
-  let startFrame = 0;
+  if (Boolean(storyboard.explorationId) !== Boolean(architecture)) {
+    throw new Error('Whole-project compositions require their submitted architecture overview.');
+  }
+  const overview = architecture && {
+    purpose: architecture.purpose, components: architecture.components, relationships: architecture.relationships,
+    durationInFrames: architecture.overviewSeconds * fps,
+  };
+  let startFrame = overview?.durationInFrames ?? 0;
   for (const scene of storyboard.scenes) {
     const verified = report.scenes.find(({ id }) => id === scene.id);
     if (!verified?.verified) continue;
@@ -62,7 +75,7 @@ export function composeDemo(storyboardId: string, verificationId: string, plan: 
   if (!scenes.length || startFrame > fps * maxDurationSeconds) {
     throw new Error('A local export requires verified scenes totaling between 1 and 120 seconds.');
   }
-  return compositionSchema.parse({ title: storyboard.title, outcome: report.outcome,
+  return compositionSchema.parse({ title: storyboard.title, outcome: report.outcome, explorationId: storyboard.explorationId, overview,
     totalScenes: storyboard.scenes.length, storyboardId, verificationId, fps, width: 1280, height: 720,
     durationInFrames: startFrame, scenes });
 }
@@ -78,14 +91,19 @@ function timestamp(frame: number, fps: number): string {
 
 export function captions(composition: DemoComposition): string {
   const partialLabel = `Partial demo. ${composition.scenes.length} of ${composition.totalScenes} scenes verified.`;
+  const introduction = composition.overview ? [
+    '1', `00:00:00,000 --> ${timestamp(composition.overview.durationInFrames, composition.fps)}`,
+    ...(composition.outcome === 'partial' ? [partialLabel] : []),
+    `Architecture inferred from repository analysis. ${composition.overview.purpose}`.replace(/\s+/g, ' '),
+  ].join('\n') : null;
   const scenes = composition.scenes.map((scene, index) => {
     const start = timestamp(scene.startFrame, composition.fps);
     const end = timestamp(scene.startFrame + scene.durationInFrames, composition.fps);
     const lines = scene.rows.map(({ label, value }) => `${label}: ${value}`.replace(/\s+/g, ' ').trim());
-    if (index === 0 && composition.outcome === 'partial') {
+    if (index === 0 && !introduction && composition.outcome === 'partial') {
       lines.unshift(partialLabel);
     }
-    return [`${index + 1}`, `${start} --> ${end}`, ...lines].join('\n');
+    return [`${index + (introduction ? 2 : 1)}`, `${start} --> ${end}`, ...lines].join('\n');
   });
-  return scenes.join('\n\n') + '\n';
+  return [introduction, ...scenes].filter(Boolean).join('\n\n') + '\n';
 }

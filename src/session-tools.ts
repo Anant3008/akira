@@ -3,6 +3,8 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { actionNameSchema, captureKindSchema, loadCaptureProfile } from './capture.js';
 import { composeDemo } from './composition.js';
+import { explorationArtifactSchema, explorationSchema, validateExploration, validateProjectStoryboard } from './exploration.js';
+import { inspectRepository } from './repository.js';
 import { artifactSchema, idSchema, nextPhaseSchema, sessionSchema, SessionStore } from './session-store.js';
 import { storyboardSchema, verifyStoryboard } from './storyboard.js';
 
@@ -24,7 +26,7 @@ export function registerSessionTools(server: McpServer) {
   const profile = () => captureProfile ??= loadCaptureProfile(process.env.AKIRA_CAPTURE_PROFILE);
 
   server.registerTool('akira_create_session', {
-    description: 'Create a production session for a demo workflow.',
+    description: 'Create a production session. Omit workflow for a whole-project demo.',
     inputSchema: z.strictObject({
       workflow: z.string().trim().min(1).max(2000).optional(),
       timeoutSeconds: z.number().int().min(1).max(86_400).default(3600),
@@ -47,7 +49,7 @@ export function registerSessionTools(server: McpServer) {
   }, () => result({ sessions: sessions().recent() }));
 
   server.registerTool('akira_advance_session', {
-    description: 'Advance an active session. Provide the storyboard artifact ID for PLANNED or the verification report ID for EDITING. VERIFYING can return to RECORDING for recapture.',
+    description: 'Advance an active session. Provide the storyboard artifact ID for PLANNED or the verification report ID for EDITING. VERIFYING can return to RECORDING, or to EXPLORING for a whole-project replan.',
     inputSchema: sessionRef.extend({ phase: nextPhaseSchema, artifactId: idSchema.optional() }),
     outputSchema: sessionSchema,
   }, ({ sessionId, phase, artifactId }) => result(sessions().advance(sessionId, phase, artifactId)));
@@ -71,37 +73,82 @@ export function registerSessionTools(server: McpServer) {
     annotations: readOnly,
   }, ({ sessionId, artifactId }) => result(sessions().readArtifact(sessionId, artifactId)));
 
+  server.registerTool('akira_inspect_repository', {
+    description: 'During EXPLORING, save a bounded static inventory of the configured project root and its Compose service dependencies.',
+    inputSchema: sessionRef,
+    outputSchema: artifactRef,
+  }, ({ sessionId }) => {
+    const session = sessions().get(sessionId);
+    if (session.status !== 'active' || session.phase !== 'EXPLORING') throw new Error('Repository inspection requires EXPLORING.');
+    const inventory = inspectRepository(resolve(process.env.AKIRA_PROJECT_ROOT || '.'));
+    return result({ artifactId: sessions().saveArtifact(sessionId, 'Repository inventory', inventory, {
+      phase: 'EXPLORING', source: 'repository',
+    }) });
+  });
+
+  server.registerTool('akira_submit_exploration', {
+    description: 'Save source-cited architecture and workflow selection for a whole-project demo.',
+    inputSchema: sessionRef.extend({ repositoryId: idSchema, exploration: explorationSchema }),
+    outputSchema: artifactRef,
+  }, ({ sessionId, repositoryId, exploration }) => {
+    const session = sessions().get(sessionId);
+    if (session.workflow !== null) throw new Error('A focused session takes its scope from the requested workflow.');
+    const repository = sessions().readArtifact(sessionId, repositoryId);
+    if (repository.source !== 'repository') throw new Error('Use the artifact returned by akira_inspect_repository.');
+    validateExploration(exploration, z.array(z.string()).parse(repository.data.files), profile().list());
+    return result({ artifactId: sessions().saveArtifact(sessionId, 'Project exploration', { repositoryId, exploration }, {
+      phase: 'EXPLORING', source: 'exploration',
+    }) });
+  });
+
   server.registerTool('akira_submit_storyboard', {
     description: 'Validate and save a storyboard during EXPLORING. Define scene checks before recording.',
     inputSchema: sessionRef.extend({ storyboard: storyboardSchema }),
     outputSchema: artifactRef,
-  }, ({ sessionId, storyboard }) => result({ artifactId: sessions().saveArtifact(sessionId, 'Storyboard', storyboard, {
-    phase: 'EXPLORING', source: 'storyboard',
-  }) }));
+  }, ({ sessionId, storyboard }) => {
+    const session = sessions().get(sessionId);
+    if (session.workflow === null) {
+      if (!storyboard.explorationId) throw new Error('A whole-project storyboard must reference a submitted exploration.');
+      const artifact = sessions().readArtifact(sessionId, storyboard.explorationId);
+      if (artifact.source !== 'exploration') throw new Error('Use the artifact returned by akira_submit_exploration.');
+      validateProjectStoryboard(storyboard, explorationArtifactSchema.parse(artifact.data).exploration);
+    } else if (storyboard.explorationId) {
+      throw new Error('A focused storyboard uses the requested workflow without a whole-project exploration.');
+    }
+    return result({ artifactId: sessions().saveArtifact(sessionId, 'Storyboard', storyboard, {
+      phase: 'EXPLORING', source: 'storyboard',
+    }) });
+  });
 
   server.registerTool('akira_verify_storyboard', {
     description: 'Evaluate the planned scenes against selected runtime artifacts in VERIFYING. Supply at most one capture per action.',
     inputSchema: sessionRef.extend({
       artifactIds: z.array(idSchema).max(192),
       blockerNotes: z.string().trim().min(1).max(2000).optional(),
+      coverageGap: z.string().trim().min(1).max(400).optional(),
     }),
     outputSchema: artifactRef.extend({ outcome: z.enum(['complete', 'partial', 'blocked']) }),
-  }, ({ sessionId, artifactIds, blockerNotes }) => {
+  }, ({ sessionId, artifactIds, blockerNotes, coverageGap }) => {
     const session = sessions().get(sessionId);
     if (session.status !== 'active' || session.phase !== 'VERIFYING' || !session.storyboardId) {
       throw new Error('Verification requires an active session in VERIFYING with a submitted storyboard.');
     }
+    if (coverageGap && session.workflow !== null) throw new Error('Coverage gaps apply to whole-project sessions.');
     const storyboard = storyboardSchema.parse(sessions().readArtifact(sessionId, session.storyboardId).data);
     const captures = artifactIds.map((id) => {
       const artifact = sessions().readArtifact(sessionId, id);
       if (artifact.source !== 'capture') throw new Error('Verification requires artifacts created by the capture tools.');
+      if (artifact.data.storyboardId !== session.storyboardId &&
+          (artifact.data.storyboardId !== undefined || session.workflow === null)) {
+        throw new Error('Capture evidence must belong to the currently planned storyboard.');
+      }
       return artifact;
     });
     const report = verifyStoryboard(storyboard, captures);
-    const outcome = report.outcome;
+    const outcome = coverageGap && report.outcome === 'complete' ? 'partial' : report.outcome;
     const artifactId = sessions().saveArtifact(sessionId, 'Verification report', {
       ...report, outcome, storyboardId: session.storyboardId, recordingAttempt: session.recordingAttempt,
-      blockerNotes: blockerNotes ?? null,
+      blockerNotes: blockerNotes ?? null, coverageGap: coverageGap ?? null,
     }, { phase: 'VERIFYING', source: 'verification', recordingAttempt: session.recordingAttempt });
     return result({ artifactId, outcome });
   });
@@ -117,7 +164,10 @@ export function registerSessionTools(server: McpServer) {
     }
     const storyboard = sessions().readArtifact(sessionId, session.storyboardId);
     const verification = sessions().readArtifact(sessionId, session.verificationId);
-    const composition = composeDemo(storyboard.id, verification.id, storyboard.data, verification.data);
+    const plan = storyboardSchema.parse(storyboard.data);
+    const architecture = plan.explorationId
+      ? explorationArtifactSchema.parse(sessions().readArtifact(sessionId, plan.explorationId).data).exploration : undefined;
+    const composition = composeDemo(storyboard.id, verification.id, plan, verification.data, architecture);
     return result({ artifactId: sessions().saveArtifact(sessionId, 'Composition', composition, {
       phase: 'EDITING', source: 'composition',
     }) });
@@ -152,7 +202,7 @@ export function registerSessionTools(server: McpServer) {
       }
       if (!session.storyboardId) throw new Error('Return to EXPLORING and submit a storyboard before recording.');
       const evidence = await profile().run(action, kind, session.deadlineAt, mcpReq.signal);
-      const data = artifactSchema.shape.data.parse(evidence);
+      const data = artifactSchema.shape.data.parse({ ...evidence, storyboardId: session.storyboardId });
       return result({ artifactId: sessions().saveArtifact(sessionId, action, data, {
         phase: 'RECORDING', source: 'capture', recordingAttempt: session.recordingAttempt,
       }) });

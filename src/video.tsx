@@ -31,11 +31,42 @@ function Demo({ composition }: { composition: DemoComposition }) {
   const label = composition.outcome === 'partial'
     ? `Partial demo · ${composition.scenes.length} of ${composition.totalScenes} scenes verified`
     : 'Verified demo';
-  return <Series>{composition.scenes.map((scene) => (
+  const overview = composition.overview;
+  return <Series>{overview && <Series.Sequence durationInFrames={overview.durationInFrames}>
+    <Architecture overview={overview} label={label} />
+  </Series.Sequence>}{composition.scenes.map((scene) => (
     <Series.Sequence key={scene.id} durationInFrames={scene.durationInFrames}>
       <EvidenceScene scene={scene} label={label} title={composition.title} />
     </Series.Sequence>
   ))}</Series>;
+}
+
+function Architecture({ overview, label }: { overview: NonNullable<DemoComposition['overview']>; label: string }) {
+  const labels = new Map(overview.components.map((component) => [component.id, component.label]));
+  return <AbsoluteFill style={{ backgroundColor: '#101417', color: '#eef3f2', fontFamily: 'sans-serif', padding: '48px 68px' }}>
+    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 21, color: '#93e1cc' }}>
+      <span>Akira</span><span>{label}</span>
+    </div>
+    <h1 style={{ fontSize: 50, margin: '25px 0 2px' }}>Project architecture</h1>
+    <div style={{ fontSize: 20, color: '#e4bd82', marginBottom: 18 }}>Inferred from repository analysis</div>
+    <div style={{ fontSize: 20, marginBottom: 20 }}>{overview.purpose}</div>
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 20 }}>
+      <section style={{ minWidth: 0 }}>
+        <h2 style={{ fontSize: 23, margin: '0 0 8px', color: '#93e1cc' }}>Components</h2>
+        {overview.components.map((component) => <div key={component.id} title={component.label}
+          style={{ fontSize: 18, lineHeight: '29px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {component.label}
+        </div>)}
+      </section>
+      <section style={{ minWidth: 0 }}>
+        <h2 style={{ fontSize: 23, margin: '0 0 8px', color: '#93e1cc' }}>Relationships</h2>
+        {overview.relationships.map((relation, index) => <div key={index}
+          style={{ fontSize: 17, lineHeight: '31px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {labels.get(relation.from)} → {labels.get(relation.to)} · {relation.label}
+        </div>)}
+      </section>
+    </div>
+  </AbsoluteFill>;
 }
 
 const preview: DemoComposition = {

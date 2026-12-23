@@ -24,8 +24,10 @@ const checkSchema = z.discriminatedUnion('type', [
 
 export const storyboardSchema = z.strictObject({
   title: z.string().trim().min(1).max(120),
+  explorationId: z.uuid().optional(),
   scenes: z.array(z.strictObject({
     id: actionNameSchema,
+    workflowId: actionNameSchema.optional(),
     title: z.string().trim().min(1).max(120),
     durationSeconds: z.number().int().min(1).max(600),
     checks: z.array(checkSchema).min(1).max(8),

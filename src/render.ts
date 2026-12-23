@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { bundle } from '@remotion/bundler';
 import { makeCancelSignal, renderMedia, selectComposition } from '@remotion/renderer';
 import { captions, compositionSchema, verificationEvidenceIds } from './composition.js';
+import { explorationArtifactSchema } from './exploration.js';
 import type { SessionStore } from './session-store.js';
 
 export const exportFiles = ['demo.mp4', 'storyboard.json', 'evidence.json', 'composition.json', 'captions.srt'];
@@ -26,6 +27,9 @@ export async function renderDemo(store: SessionStore, sessionId: string, composi
   const storyboard = store.readArtifact(sessionId, composition.storyboardId);
   const verification = store.readArtifact(sessionId, composition.verificationId);
   const captures = verificationEvidenceIds(verification.data).map((id) => store.readArtifact(sessionId, id));
+  const exploration = composition.explorationId ? store.readArtifact(sessionId, composition.explorationId) : undefined;
+  const repository = exploration
+    ? store.readArtifact(sessionId, explorationArtifactSchema.parse(exploration.data).repositoryId) : undefined;
   const remainingMs = session.deadlineAt - Date.now();
   if (remainingMs <= 0) throw new Error('Production session is timed_out.');
   const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(Math.min(maxRenderMs, remainingMs))]);
@@ -40,7 +44,7 @@ export async function renderDemo(store: SessionStore, sessionId: string, composi
     const json = (name: string, value: unknown) => writeFile(join(staging, name), JSON.stringify(value, null, 2) + '\n');
     await Promise.all([
       json('storyboard.json', storyboard.data),
-      json('evidence.json', { verification, captures }),
+      json('evidence.json', { verification, captures, ...(exploration && { staticArchitecture: { exploration, repository } }) }),
       json('composition.json', composition),
       writeFile(join(staging, 'captions.srt'), captions(composition)),
     ]);
