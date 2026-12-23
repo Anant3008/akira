@@ -1,19 +1,41 @@
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { expect, test } from 'vitest';
+import { z } from 'zod';
 
 const serverPath = fileURLToPath(new URL('../dist/server.js', import.meta.url));
+const shortDeadlineSeconds = 1;
+const millisecondsPerSecond = 1000;
+const idResult = z.object({ id: z.uuid() });
+const artifactIdResult = z.object({ artifactId: z.uuid() });
 
-test('discovers Akira and calls its status tool over stdio', async () => {
+async function withServer(action: (client: Client) => Promise<void>, dataDir?: string, captureProfile?: string) {
   const client = new Client({ name: 'akira-test', version: '0.1.0' });
 
   try {
     await client.connect(new StdioClientTransport({
       command: process.execPath,
       args: [serverPath],
+      env: {
+        ...(dataDir && { AKIRA_DATA_DIR: dataDir }),
+        ...(captureProfile && { AKIRA_CAPTURE_PROFILE: captureProfile }),
+      },
     }));
+    await action(client);
+  } finally {
+    await client.close();
+  }
+}
 
+test('discovers Akira and calls its status tool over stdio', async () => {
+  await withServer(async (client) => {
     expect(client.getServerVersion()?.name).toBe('akira');
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).toContain('akira_status');
@@ -22,7 +44,218 @@ test('discovers Akira and calls its status tool over stdio', async () => {
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toEqual({ status: 'ready' });
     expect(result.content).toContainEqual({ type: 'text', text: 'Akira MCP server is ready.' });
+  });
+});
+
+test('reopens a session and its scoped artifact after the server restarts', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'akira-sessions-'));
+  const workflow = 'Show how an order is created';
+  const label = 'Exploration notes';
+  const data = { entryPoint: 'orders service' };
+
+  try {
+    let sessionId: string;
+    let artifactId: string;
+    await withServer(async (client) => {
+      const created = await client.callTool({ name: 'akira_create_session', arguments: { workflow } });
+      expect(created.structuredContent).toMatchObject({ workflow, phase: 'CREATED', status: 'active' });
+      sessionId = idResult.parse(created.structuredContent).id;
+
+      const skipped = await client.callTool({
+        name: 'akira_advance_session', arguments: { sessionId, phase: 'RECORDING' },
+      });
+      expect(skipped.isError).toBe(true);
+      const advanced = await client.callTool({
+        name: 'akira_advance_session', arguments: { sessionId, phase: 'EXPLORING' },
+      });
+      expect(advanced.structuredContent).toMatchObject({ phase: 'EXPLORING' });
+
+      const saved = await client.callTool({ name: 'akira_save_artifact', arguments: { sessionId, label, data } });
+      expect(saved.isError).not.toBe(true);
+      artifactId = artifactIdResult.parse(saved.structuredContent).artifactId;
+    }, dataDir);
+
+    await withServer(async (client) => {
+      const recent = await client.callTool({ name: 'akira_list_sessions', arguments: {} });
+      expect(recent.structuredContent).toMatchObject({ sessions: [{ id: sessionId, workflow }] });
+      const reopened = await client.callTool({ name: 'akira_get_session', arguments: { sessionId } });
+      expect(reopened.structuredContent).toMatchObject({ phase: 'EXPLORING', artifactIds: [artifactId] });
+
+      const other = await client.callTool({ name: 'akira_create_session', arguments: {} });
+      expect(other.structuredContent).toMatchObject({ workflow: null });
+      const outOfScope = await client.callTool({
+        name: 'akira_get_artifact', arguments: { sessionId: idResult.parse(other.structuredContent).id, artifactId },
+      });
+      expect(outOfScope.isError).toBe(true);
+
+      const cancelled = await client.callTool({ name: 'akira_cancel_session', arguments: { sessionId } });
+      expect(cancelled.structuredContent).toMatchObject({ status: 'cancelled' });
+      const rejected = await client.callTool({ name: 'akira_save_artifact', arguments: { sessionId, label, data } });
+      expect(rejected.isError).toBe(true);
+      const artifact = await client.callTool({ name: 'akira_get_artifact', arguments: { sessionId, artifactId } });
+      expect(artifact.structuredContent).toEqual({ id: artifactId, label, data });
+    }, dataDir);
   } finally {
-    await client.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('keeps timed-out sessions readable and prevents further progress', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'akira-sessions-'));
+  try {
+    await withServer(async (client) => {
+      const created = await client.callTool({
+        name: 'akira_create_session', arguments: { timeoutSeconds: shortDeadlineSeconds },
+      });
+      const sessionId = idResult.parse(created.structuredContent).id;
+      await setTimeout(shortDeadlineSeconds * millisecondsPerSecond);
+
+      const session = await client.callTool({ name: 'akira_get_session', arguments: { sessionId } });
+      expect(session.structuredContent).toMatchObject({ phase: 'CREATED', status: 'timed_out' });
+      const rejected = await client.callTool({
+        name: 'akira_advance_session', arguments: { sessionId, phase: 'EXPLORING' },
+      });
+      expect(rejected.isError).toBe(true);
+    }, dataDir);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('builds a composition from verified HTTP and terminal captures', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'akira-capture-'));
+  const privateValue = 'fixture-private-value';
+  const id = 'demo-order';
+  const itemCount = 2;
+  const path = '/orders/demo-order';
+  let requests = 0;
+  const httpServer = createServer((_request, response) => {
+    requests += 1;
+    response.writeHead(200, { 'content-type': 'application/json', 'set-cookie': `private=${privateValue}` });
+    response.end(JSON.stringify({ id, itemCount, internalReference: privateValue, status: privateValue }));
+  });
+
+  try {
+    httpServer.listen(0, '127.0.0.1');
+    await once(httpServer, 'listening');
+    const address = httpServer.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a local TCP listener.');
+    const profile = join(dataDir, 'capture-profile.json');
+    const script = fileURLToPath(new URL('../examples/orders/orders.mjs', import.meta.url));
+    const publicFields = { id: [id], status: ['paid'], itemCount: 'number' };
+    const identityFields = ['id'];
+    await writeFile(profile, JSON.stringify({ actions: {
+      'get-order': { kind: 'http', url: `http://127.0.0.1:${address.port}${path}`, publicFields, identityFields },
+      'show-order': { kind: 'terminal', script, args: ['show'], publicFields, identityFields },
+    } }));
+
+    await withServer(async (client) => {
+      const catalog = await client.callTool({ name: 'akira_list_capture_actions', arguments: {} });
+      expect(catalog.structuredContent).toEqual({ actions: [
+        { name: 'get-order', kind: 'http' }, { name: 'show-order', kind: 'terminal' },
+      ] });
+      const created = await client.callTool({ name: 'akira_create_session', arguments: {} });
+      const sessionId = idResult.parse(created.structuredContent).id;
+      const request = { name: 'akira_capture_http', arguments: { sessionId, action: 'get-order' } };
+      const tooEarly = await client.callTool(request);
+      expect(tooEarly.isError).toBe(true);
+      expect(requests).toBe(0);
+
+      await client.callTool({ name: 'akira_advance_session', arguments: { sessionId, phase: 'EXPLORING' } });
+      const noStoryboard = await client.callTool({
+        name: 'akira_advance_session', arguments: { sessionId, phase: 'PLANNED' },
+      });
+      expect(noStoryboard.isError).toBe(true);
+      const storyboard = await client.callTool({ name: 'akira_submit_storyboard', arguments: { sessionId, storyboard: {
+        title: 'Display the demo order',
+        scenes: [
+          { id: 'http-order', title: 'HTTP lookup succeeds', durationSeconds: 1,
+            checks: [{ type: 'value', kind: 'http', action: 'get-order', equals: 200 }] },
+          { id: 'same-order', title: 'The CLI displays the same order', durationSeconds: 1,
+            checks: [{ type: 'shared_identifier',
+              left: { kind: 'http', action: 'get-order', field: 'id' },
+              right: { kind: 'terminal', action: 'show-order', field: 'id' } }] },
+        ],
+      } } });
+      const { artifactId: storyboardId } = artifactIdResult.parse(storyboard.structuredContent);
+      for (const phase of ['PLANNED', 'RECORDING']) {
+        const step = await client.callTool({ name: 'akira_advance_session', arguments: {
+          sessionId, phase, ...(phase === 'PLANNED' && { artifactId: storyboardId }),
+        } });
+        expect(step.structuredContent).toMatchObject({ phase });
+      }
+      const unknown = await client.callTool({
+        name: 'akira_capture_http', arguments: { sessionId, action: 'unknown-route' },
+      });
+      expect(unknown.isError).toBe(true);
+
+      const httpCapture = await client.callTool(request);
+      const terminalCapture = await client.callTool({
+        name: 'akira_capture_terminal', arguments: { sessionId, action: 'show-order' },
+      });
+      const httpEvidence = await client.callTool({ name: 'akira_get_artifact', arguments: {
+        sessionId, ...artifactIdResult.parse(httpCapture.structuredContent),
+      } });
+      const terminalEvidence = await client.callTool({ name: 'akira_get_artifact', arguments: {
+        sessionId, ...artifactIdResult.parse(terminalCapture.structuredContent),
+      } });
+      expect(requests).toBe(1);
+      expect(httpEvidence.structuredContent).toMatchObject({ data: {
+        kind: 'http', request: { method: 'GET', path }, status: 200, body: { id, itemCount },
+      } });
+      expect(terminalEvidence.structuredContent).toMatchObject({ data: {
+        kind: 'terminal', exitCode: 0, stdout: { id, status: 'paid', itemCount }, stderrPresent: false,
+      } });
+      expect(JSON.stringify([httpEvidence, terminalEvidence])).not.toContain(privateValue);
+
+      const { artifactId: httpId } = artifactIdResult.parse(httpCapture.structuredContent);
+      const { artifactId: terminalId } = artifactIdResult.parse(terminalCapture.structuredContent);
+      const ordinary = await client.callTool({ name: 'akira_save_artifact', arguments: {
+        sessionId, label: 'Manually supplied notes', data: { kind: 'http', action: 'get-order', status: 200 },
+      } });
+      await client.callTool({ name: 'akira_advance_session', arguments: { sessionId, phase: 'VERIFYING' } });
+      const verify = (artifactIds: string[]) => client.callTool({
+        name: 'akira_verify_storyboard', arguments: { sessionId, artifactIds },
+      });
+      const enterEditing = (artifactId: string) => client.callTool({
+        name: 'akira_advance_session', arguments: { sessionId, phase: 'EDITING', artifactId },
+      });
+      const forged = await verify([artifactIdResult.parse(ordinary.structuredContent).artifactId]);
+      expect(forged.isError).toBe(true);
+      const blocked = await verify([]);
+      expect(blocked.structuredContent).toMatchObject({ outcome: 'blocked' });
+      expect((await enterEditing(artifactIdResult.parse(blocked.structuredContent).artifactId)).isError).toBe(true);
+
+      const partial = await verify([httpId]);
+      expect(partial.structuredContent).toMatchObject({ outcome: 'partial' });
+      const { artifactId: partialId } = artifactIdResult.parse(partial.structuredContent);
+      const report = await client.callTool({ name: 'akira_get_artifact', arguments: { sessionId, artifactId: partialId } });
+      expect(report.structuredContent).toMatchObject({ data: { scenes: [
+        { id: 'http-order', verified: true, checks: [{ artifactIds: [httpId], observed: 200 }] },
+        { id: 'same-order', verified: false },
+      ] } });
+
+      await client.callTool({ name: 'akira_advance_session', arguments: { sessionId, phase: 'RECORDING' } });
+      await client.callTool({ name: 'akira_advance_session', arguments: { sessionId, phase: 'VERIFYING' } });
+      expect((await enterEditing(partialId)).isError).toBe(true);
+      const complete = await verify([httpId, terminalId]);
+      expect(complete.structuredContent).toMatchObject({ outcome: 'complete' });
+      const { artifactId: verificationId } = artifactIdResult.parse(complete.structuredContent);
+      expect((await enterEditing(verificationId)).structuredContent).toMatchObject({ phase: 'EDITING', verificationId });
+      const bypass = await client.callTool({
+        name: 'akira_advance_session', arguments: { sessionId, phase: 'RENDERING' },
+      });
+      expect(bypass.isError).toBe(true);
+      const composition = await client.callTool({ name: 'akira_compose_demo', arguments: { sessionId } });
+      const saved = await client.callTool({ name: 'akira_get_artifact', arguments: {
+        sessionId, ...artifactIdResult.parse(composition.structuredContent),
+      } });
+      expect(saved.structuredContent).toMatchObject({ source: 'composition', data: {
+        outcome: 'complete', verificationId, scenes: [{ startFrame: 0 }, { startFrame: 24 }],
+      } });
+    }, dataDir, profile);
+  } finally {
+    httpServer.close();
+    await rm(dataDir, { recursive: true, force: true });
   }
 });

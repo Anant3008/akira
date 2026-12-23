@@ -1,0 +1,62 @@
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { bundle } from '@remotion/bundler';
+import { makeCancelSignal, renderMedia, selectComposition } from '@remotion/renderer';
+import { captions, compositionSchema, verificationEvidenceIds } from './composition.js';
+import type { SessionStore } from './session-store.js';
+
+export const exportFiles = ['demo.mp4', 'storyboard.json', 'evidence.json', 'composition.json', 'captions.srt'];
+const maxRenderMs = 240_000;
+const entryPoint = fileURLToPath(new URL('./video.js', import.meta.url));
+const rootDir = fileURLToPath(new URL('..', import.meta.url));
+
+export async function renderDemo(store: SessionStore, sessionId: string, compositionId: string, requestSignal: AbortSignal) {
+  const { data } = store.readArtifact(sessionId, compositionId);
+  const composition = compositionSchema.parse(data);
+  requestSignal.throwIfAborted();
+  const session = store.beginRender(sessionId, compositionId);
+  const destination = store.exportPath(sessionId, compositionId);
+  if (exportFiles.every((file) => existsSync(join(destination, file)))) {
+    return store.finishRender(sessionId, compositionId);
+  }
+  if (session.status === 'completed' || existsSync(destination)) throw new Error('The completed export is missing files.');
+
+  const storyboard = store.readArtifact(sessionId, composition.storyboardId);
+  const verification = store.readArtifact(sessionId, composition.verificationId);
+  const captures = verificationEvidenceIds(verification.data).map((id) => store.readArtifact(sessionId, id));
+  const remainingMs = session.deadlineAt - Date.now();
+  if (remainingMs <= 0) throw new Error('Production session is timed_out.');
+  const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(Math.min(maxRenderMs, remainingMs))]);
+  const { cancel, cancelSignal } = makeCancelSignal();
+  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+  const workspace = await mkdtemp(join(dirname(destination), '.render-'));
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    signal.throwIfAborted();
+    const staging = join(workspace, 'export');
+    await mkdir(staging, { mode: 0o700 });
+    const json = (name: string, value: unknown) => writeFile(join(staging, name), JSON.stringify(value, null, 2) + '\n');
+    await Promise.all([
+      json('storyboard.json', storyboard.data),
+      json('evidence.json', { verification, captures }),
+      json('composition.json', composition),
+      writeFile(join(staging, 'captions.srt'), captions(composition)),
+    ]);
+    const serveUrl = await bundle({ entryPoint, rootDir, outDir: join(workspace, 'bundle'), enableCaching: false,
+      onProgress: () => {}, onPublicDirCopyProgress: () => {} });
+    signal.throwIfAborted();
+    const inputProps = { composition };
+    const browserExecutable = process.env.AKIRA_CHROME_PATH;
+    const config = await selectComposition({ serveUrl, id: 'AkiraDemo', inputProps, browserExecutable,
+      cancelSignal, logLevel: 'error' });
+    await renderMedia({ serveUrl, composition: config, inputProps, cancelSignal, browserExecutable,
+      outputLocation: join(staging, 'demo.mp4'), codec: 'h264', muted: true, logLevel: 'error', concurrency: 2 });
+    signal.throwIfAborted();
+    return store.finishRender(sessionId, compositionId, staging);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    await rm(workspace, { recursive: true, force: true });
+  }
+}

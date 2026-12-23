@@ -1,6 +1,6 @@
 # Akira
 
-Akira is a local MCP server for producing technical software demos from runtime evidence. The initial local server exposes a connection check for MCP clients.
+Akira is a local MCP server for producing technical software demos from runtime evidence. It manages production sessions, captures predefined HTTP and terminal actions, verifies storyboard scenes, and exports the resulting video and evidence.
 
 ## Build and test
 
@@ -30,3 +30,56 @@ claude mcp add --transport stdio akira -- node "$PWD/dist/server.js"
 Open the harness and ask it to call `akira_status`. The tool returns `Akira MCP server is ready.`
 
 The harness starts Node and exchanges MCP messages with Akira over standard input and output. Launch `node` directly so stdout carries only MCP messages.
+
+## Production sessions
+
+A production session tracks one demo. Use `akira_create_session` with a `workflow` such as `Show what happens when an order is created`. The field records the intended workflow for the harness. The tool returns a session ID and a deadline. Sessions default to one hour, and the `timeoutSeconds` input accepts one second through 24 hours.
+
+1. Pass the session ID and `EXPLORING` to `akira_advance_session`.
+2. Use `akira_save_artifact` with the ID, a label, and a JSON object to save notes from exploration. Save only data suitable for local storage. Each artifact can be up to 256 KiB.
+3. After restarting the server, use `akira_list_sessions` to find the ID, `akira_get_session` to see its phase and artifact IDs, and `akira_get_artifact` to read a saved document.
+
+Akira follows `CREATED → EXPLORING → PLANNED → RECORDING → VERIFYING → EDITING → RENDERING → COMPLETED`. A session in `VERIFYING` can return to `RECORDING` to recapture missing evidence. Cancelling a session or reaching its deadline blocks further changes and preserves the last phase and saved documents. An interrupted session can continue after restart while its deadline is still open.
+
+SQLite stores the session records in `.akira/sessions.sqlite`, and JSON artifacts live in `.akira/artifacts/`. These paths are relative to the server's working directory. Set `AKIRA_DATA_DIR` to an absolute directory in the MCP server's environment if the harness may launch it from different working directories.
+
+## Capture an order demo
+
+Start the fixture API from the Akira checkout:
+
+```sh
+node examples/orders/orders.mjs
+```
+
+In another terminal, register a demo server with the example capture profile:
+
+```sh
+codex mcp add akira-demo --env AKIRA_CAPTURE_PROFILE="$PWD/examples/orders/actions.json" \
+  --env AKIRA_DATA_DIR="$PWD/.akira" -- node "$PWD/dist/server.js"
+```
+
+In a new harness session, ask it to demonstrate how the order service returns `demo-order` through its HTTP API and its CLI. Have it call `akira_create_session` with that workflow and advance to `EXPLORING`. Then ask it to:
+
+1. Submit [the example storyboard](examples/orders/storyboard.json) using `akira_submit_storyboard`. Pass the returned `artifactId` to `akira_advance_session` with phase `PLANNED`, then advance to `RECORDING`.
+2. Call `akira_list_capture_actions`, then run `akira_capture_http` with `get-order` and `akira_capture_terminal` with `show-order`. Both calls use the same session ID.
+3. Advance to `VERIFYING` and call `akira_verify_storyboard` with both capture artifact IDs. Use `akira_get_artifact` to inspect the returned verification report.
+4. For a complete or partial outcome, pass the verification report ID to `akira_advance_session` with phase `EDITING`. If the report is blocked, it preserves the failed checks and their available evidence. Return to `RECORDING` to capture again.
+
+A capture profile is a trusted local JSON file that defines which actions the harness can select. HTTP actions send GET requests to configured loopback endpoints without following redirects. Terminal actions run configured Node scripts directly, with fixed arguments and an empty inherited environment. Relative script paths resolve from the profile's directory. Use scripts you trust to finish without spawning background jobs.
+
+Capture actions stop after five seconds or at the session deadline, whichever comes first, and cap captured input at 16 KiB per response or subprocess stream. The saved record includes HTTP status or process exit code, timing, and selected top-level JSON fields. The profile explicitly names public fields and lists accepted strings or permits a number or boolean for a named field. Unapproved fields, raw output, headers and stderr text are discarded. If a body or stdout is outside the supported JSON object format, its saved value is `null`.
+
+## Storyboard checks
+
+- A `value` check compares a planned expected value with an observed field. Omit `field` to compare the HTTP status or terminal exit code.
+- A `shared_identifier` check compares identifiers from two captures. Declare stable identifiers in the profile's `identityFields` and include those fields in `publicFields`. Matching identifiers establish the relationship described by the check. Timing and scene titles do not establish causation.
+
+A scene is eligible when all its checks pass. The verification report is `complete` if every scene is eligible, `partial` if some are eligible, and `blocked` if none are eligible. Each check includes the artifact references it evaluated and a reason if it failed. Optional `blockerNotes` let the harness record recovery attempts and next steps alongside the report. Capture evidence must come from Akira's capture tools. Sessions created before storyboard enforcement can return from `PLANNED`, `RECORDING`, or `VERIFYING` to `EXPLORING` to add a storyboard. Their earlier documents remain readable.
+
+## Export the demo
+
+From `EDITING`, have the harness call `akira_compose_demo` with the session ID. It returns the ID of the composition, which is the video timeline. Pass that ID as `compositionId` to `akira_render_demo` along with the session ID. The tool handles `RENDERING` and `COMPLETED` and returns the output directory. If rendering fails, retry the same composition ID while the session is still active. A retry after completion returns the published files.
+
+Akira saves `demo.mp4`, `storyboard.json`, `evidence.json`, `composition.json`, and `captions.srt` together under `.akira/exports/` or the corresponding directory under `AKIRA_DATA_DIR`. Partial videos visibly identify themselves and contain only verified scenes. The evidence file retains the full verification report and the captures referenced by its checks, including evidence for failed checks.
+
+The local renderer uses Remotion and its FFmpeg encoder to produce a 1280 × 720 H.264 video at 24 frames per second. This milestone supports silent exports of up to two minutes, with captions as a separate SRT file. Set `AKIRA_CHROME_PATH` in the MCP server environment to use an installed Chrome or Chromium binary. Otherwise Remotion can download a compatible browser on first use. Allow enough time for the harness tool call to finish. For example, set Codex's `tool_timeout_sec` for Akira to `240` for local rendering.

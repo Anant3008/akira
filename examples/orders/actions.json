@@ -1,0 +1,17 @@
+{
+  "actions": {
+    "get-order": {
+      "kind": "http",
+      "url": "http://127.0.0.1:43137/orders/demo-order",
+      "publicFields": { "id": ["demo-order"], "status": ["paid"], "itemCount": "number" },
+      "identityFields": ["id"]
+    },
+    "show-order": {
+      "kind": "terminal",
+      "script": "orders.mjs",
+      "args": ["show"],
+      "publicFields": { "id": ["demo-order"], "status": ["paid"], "itemCount": "number" },
+      "identityFields": ["id"]
+    }
+  }
+}

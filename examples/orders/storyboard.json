@@ -1,0 +1,27 @@
+{
+  "title": "Look up the same order through the API and CLI",
+  "scenes": [
+    {
+      "id": "http-lookup",
+      "title": "The API returns the demo order",
+      "durationSeconds": 8,
+      "checks": [
+        { "type": "value", "kind": "http", "action": "get-order", "equals": 200 },
+        { "type": "value", "kind": "http", "action": "get-order", "field": "id", "equals": "demo-order" }
+      ]
+    },
+    {
+      "id": "shared-order",
+      "title": "The CLI displays the same order",
+      "durationSeconds": 8,
+      "checks": [
+        { "type": "value", "kind": "terminal", "action": "show-order", "equals": 0 },
+        {
+          "type": "shared_identifier",
+          "left": { "kind": "http", "action": "get-order", "field": "id" },
+          "right": { "kind": "terminal", "action": "show-order", "field": "id" }
+        }
+      ]
+    }
+  ]
+}
