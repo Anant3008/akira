@@ -52,3 +52,41 @@ test.skipIf(!process.env.AKIRA_CHROME_PATH)('records moving browser video and bl
       await rm(scratch, { recursive: true, force: true });
     }
   });
+
+test.skipIf(!process.env.AKIRA_CHROME_PATH)('records paced typing, scroll events and masked media in one journey',
+  { timeout: 30_000 }, async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html' }).end(`<style>
+        body{margin:0;background:white}#screen{width:1000px;height:500px;background:white;position:relative}
+        #secret{position:absolute;left:850px;top:10px;width:100px;height:80px;background:red}
+        #feed{height:150px;width:500px;overflow:auto;background:#ddd}
+      </style><main id="screen"><div id="secret">private</div>
+        <div id="feed" onscroll="document.querySelector('#position').textContent='scrolled'"><div style="height:900px">Posts</div></div>
+        <p id="position">top</p><input id="message"><button id="send" onclick="document.querySelector('#result').textContent=document.querySelector('#message').value">Send</button>
+        <p id="result"></p></main>`);
+    });
+    const scratch = await mkdtemp(join(tmpdir(), 'akira-journey-test-'));
+    try {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a local origin.');
+      const captured = await captureBrowser({ url: new URL(`http://127.0.0.1:${address.port}`), region: '#screen', mask: ['#secret'],
+        fields: { message: '#result', position: '#position' }, steps: [{ scroll: '#feed', deltaY: 320 }, { fill: '#message', text: 'Hello there' }, { click: '#send' }],
+      }, JSON.parse, AbortSignal.timeout(25_000));
+      expect(captured.fields).toEqual({ message: 'Hello there', position: 'scrolled' });
+      expect(captured.stepTimes.map(step => step.kind)).toEqual(['scroll', 'fill', 'click']);
+      const typing = captured.stepTimes[1];
+      expect(typing.actionMs - typing.startMs).toBeGreaterThan(700);
+      expect(captured.stepTimes.every(step => step.x >= 0 && step.x <= 1 && step.y >= 0 && step.y <= 1)).toBe(true);
+      expect(captured.resultObservedMs).toBeGreaterThanOrEqual(captured.stepTimes[2].actionMs);
+      const video = join(scratch, 'capture.webm');
+      await writeFile(video, captured.recording);
+      const { stdout } = await execute('ffmpeg', ['-v', 'error', '-i', video, '-vf', 'crop=2:2:900:40,scale=1:1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], { encoding: 'buffer' });
+      // Every sampled pixel in the masked red block must instead be white.
+      expect([...stdout].every(channel => channel > 230)).toBe(true);
+    } finally {
+      server.close();
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });

@@ -1,8 +1,14 @@
 {
-  "name": "akira",
+  "name": "akira-edit",
   "version": "0.1.0",
-  "private": true,
+  "description": "A local MCP server that turns verified software behavior into demo videos",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Anant3008/akira.git"
+  },
   "type": "module",
+  "files": ["dist/", "examples/", "harnesses/"],
   "bin": {
     "akira": "./dist/cli.js"
   },
@@ -11,6 +17,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "prepack": "npm run build",
     "test": "npm run build && vitest run"
   },
   "dependencies": {

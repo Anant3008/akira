@@ -1,19 +1,31 @@
 # Akira
 
-Akira is a local MCP server for producing technical software demos from runtime evidence. It manages production sessions, captures predefined HTTP and terminal actions, verifies storyboard scenes, and exports the resulting video and evidence.
+Akira is a local MCP server that turns software projects into evidence-based demo videos. It captures real behavior from applications and services, checks storyboard claims against that evidence, and renders an MP4 with supporting files.
 
-## Build and test
+Akira runs on the user's computer and works with an existing AI harness such as Codex or Claude Code. It does not provide a hosted service or its own model.
 
-Use Node.js 24 or later.
+## What it can demonstrate
 
-```sh
-npm ci
-npm run build
-```
+- A focused workflow or a whole-project overview with representative workflows.
+- HTTP requests, Node.js terminal actions, Docker containers and logs, Kafka messages, and real browser recordings.
+- Static repository analysis, labeled as inferred architecture, alongside runtime observations supported by captured evidence.
+- A complete or clearly labeled partial video. Unsupported claims are omitted; if no scene is supported, Akira stops before rendering and preserves the session.
 
-## Set up Akira on this laptop
+The local renderer exports MP4 videos of up to two minutes, with optional imported audio. Database inspection, cloud workers, automatic service startup, CI, and an npm release are not included yet.
 
-From a fresh checkout, install dependencies and build the CLI and MCP server:
+## Frontend demo
+
+[Watch the Loopline frontend product demo](docs/demos/2026-12-24-loopline-frontend-product-demo.mp4)
+
+[![Loopline frontend demo poster](docs/demos/2026-12-24-loopline-frontend-product-demo.jpg)](docs/demos/2026-12-24-loopline-frontend-product-demo.mp4)
+
+The 29-second demo shows scrolling, liking, publishing and messaging with a visible cursor, paced typing, camera moves and original audio. The [Loopline fixture](examples/loopline/README.md) includes its capture profile. [Demo history](docs/demo-history.md) records the changes and validation behind each published demo.
+
+## Install and connect a harness
+
+Requirements: Node.js 24 or later. Browser capture also needs Chrome or Playwright Chromium, `ffmpeg` with the `libvpx-vp9` encoder, and `ffprobe` available on `PATH`. Docker capture needs access to the local Docker socket.
+
+From the Akira checkout:
 
 ```sh
 npm ci
@@ -22,120 +34,132 @@ node dist/cli.js doctor
 node dist/cli.js init --harness codex
 ```
 
-`doctor` checks the local prerequisites. `init` prints a Codex MCP registration command to review and run. Use `--harness claude` for Claude Code. Both commands accept `--project`, `--data-dir`, `--profile`, and `--chrome` to set the project and local capture configuration. The project defaults to the current directory, and Akira's data defaults to `.akira` inside it. For example, add a profile with `--profile examples/orders/actions.json` to include it in the printed registration command.
-
-The npm package is private while Akira is under development, so `npx akira` is not available yet. The `akira` executable is wired for a future npm release; until then, run it with `node dist/cli.js` from the checkout.
-
-`npm test` builds the server and runs the stdio integration test.
-
-## Connect a harness
-
-From the Akira checkout, register the built server with Codex:
+`doctor` checks the local prerequisites. `init` prints a command for you to review and run to register Akira with Codex. For Claude Code, use:
 
 ```sh
-codex mcp add akira -- node "$PWD/dist/server.js"
+node dist/cli.js init --harness claude
 ```
 
-For Claude Code, use:
+Both CLI commands accept `--project`, `--data-dir`, `--profile`, and `--chrome`. For example, to configure the bundled order workflow profile:
 
 ```sh
-claude mcp add --transport stdio akira -- node "$PWD/dist/server.js"
+node dist/cli.js init --harness codex --project "$PWD" --profile "$PWD/examples/orders/actions.json"
 ```
 
-Open the harness and ask it to call `akira_status`. The tool returns `Akira MCP server is ready.`
+Start a new harness session after registration, then ask it to call `akira_status`.
 
-The harness starts Node and exchanges MCP messages with Akira over standard input and output. Launch `node` directly so stdout carries only MCP messages.
+### Install from a local npm package
 
-## Production sessions
+From the checkout, run `npm ci` and `npm pack`. Packing builds the CLI and MCP server and creates `akira-edit-0.1.0.tgz`. Use its absolute path from the project you want to demonstrate:
 
-A production session tracks one demo. Use `akira_create_session` with a `workflow` such as `Show what happens when an order is created`. Omit the field for a whole-project demo. The tool returns a session ID and a deadline. Sessions default to one hour, and the `timeoutSeconds` input accepts one second through 24 hours.
+```sh
+npx --package /absolute/path/to/akira-edit-0.1.0.tgz akira doctor
+npm install --global /absolute/path/to/akira-edit-0.1.0.tgz
+akira init --harness codex
+```
 
-1. Pass the session ID and `EXPLORING` to `akira_advance_session`.
-2. Use `akira_save_artifact` with the ID, a label, and a JSON object to save notes from exploration. Save only data suitable for local storage. Each artifact can be up to 256 KiB.
-3. After restarting the server, use `akira_list_sessions` to find the ID, `akira_get_session` to see its phase and artifact IDs, and `akira_get_artifact` to read a saved document.
+Use the installed `akira` command to generate the MCP registration. The registration points to the installed server, so it stays available after npm clears its temporary `npx` cache. The npm package is named `akira-edit` and the terminal command is `akira`. A public release will enable `npx akira-edit doctor` and `npm install --global akira-edit`.
 
-Akira follows `CREATED → EXPLORING → PLANNED → RECORDING → VERIFYING → EDITING → RENDERING → COMPLETED`. A session in `VERIFYING` can return to `RECORDING` to recapture missing evidence. Cancelling a session or reaching its deadline blocks further changes and preserves the last phase and saved documents. An interrupted session can continue after restart while its deadline is still open.
+The repository includes a Codex Director skill. Copy `harnesses/codex/skills/akira-demo/` to the target project's `.agents/skills/akira-demo/` to invoke the workflow as `$akira-demo`. Copy `harnesses/codex/agents/` to `.codex/agents/` if you want Codex to delegate stages to the Explorer, Producer, and Reviewer roles. Akira currently has no Claude-specific skill files.
 
-SQLite stores the session records in `.akira/sessions.sqlite`, and JSON artifacts live in `.akira/artifacts/`. These paths are relative to the server's working directory. Set `AKIRA_DATA_DIR` to an absolute directory in the MCP server's environment if the harness may launch it from different working directories.
+## Ask for a demo
 
-## Capture an order demo
+In the connected harness, describe the demo you want:
 
-Start the fixture API from the Akira checkout:
+```text
+Use Akira to make a short demo showing how this project processes an order.
+```
+
+Mention a workflow to request a focused demo. Omit the workflow to request a whole-project demo. The harness creates a session, explores and plans, captures evidence, verifies it, then composes and renders the result. You can ask it to use `$akira-demo` in Codex when the skill is installed.
+
+Akira's session phases are:
+
+```text
+CREATED → EXPLORING → PLANNED → RECORDING → VERIFYING → EDITING → RENDERING → COMPLETED
+```
+
+When verification finds missing evidence, the harness may return to `RECORDING` to recapture. For whole-project demos, it can return to `EXPLORING` to choose a substitute workflow. Focused demos stay within the requested workflow. Matching timestamps do not establish causation; cross-service claims need a shared identifier defined in the storyboard.
+
+During `EDITING`, pass an `editPlan` to `akira_compose_demo` to direct verified scenes. Shots select check indexes, focal artifacts, duration and motion. Use `direction.style: "product"` for a product demo with large browser footage, project-specific colors and typography, overlapping entrances and optional source architecture. Existing evidence layouts remain available. `direction.fitRecordedDuration` fits unedited product scenes to their recordings with a short result hold. Explicit shot plans fill the original planned scene duration.
+
+Product shots support `title`, `subtitle`, `mediaStartSeconds`, `camera` keyframes (`timeSeconds`, normalized `x`/`y`, `zoom` from 1 to 2.2), and `layers`. Text, shape and verified media layers have normalized placement, timing and optional animated placement. Media layers reference selected evidence IDs. Trims preserve the action before its result. Result captions remain tied to recorded observations. `direction` supplies theme colors, fonts and optional opening/closing editorial copy. Preview warns about missed results, unreadable captions and frozen browser tails.
+
+Browser capture records a visible cursor with eased movement, click feedback, progressive typing and smooth scrolling. A configured action can contain up to 32 steps in one browser context, supporting a connected user journey. Separate actions start separate contexts. Recordings are bounded to 60 seconds and 64 MiB, with a 90-second capture timeout. Existing origin, region and masking checks continue to apply.
+
+For audio, generate an original soundtrack or effects through Sound, or use files supplied by the user. Import a local WAV with `akira_import_audio` during EDITING. Reference its artifact ID in `direction.audio` with a volume, and optionally place `direction.effects` at recorded event times. Audio and captured media are included in the export. The renderer does not generate music.
+
+Call `akira_preview_demo` during `EDITING` to review up to eight rendered frames and timing warnings. The returned candidate frame indexes let the harness inspect additional shots or transition moments. It can submit a revised composition and preview it again before starting the final render. The Codex Director skill includes the creative brief and review loop.
+
+## Try the order example
+
+Build Akira first, then start the local fixture API in one terminal:
 
 ```sh
 node examples/orders/orders.mjs
 ```
 
-In another terminal, register a demo server with the example capture profile:
+In another terminal, register Akira with the example capture profile:
 
 ```sh
 codex mcp add akira-demo --env AKIRA_CAPTURE_PROFILE="$PWD/examples/orders/actions.json" \
-  --env AKIRA_DATA_DIR="$PWD/.akira" -- node "$PWD/dist/server.js"
+  --env AKIRA_PROJECT_ROOT="$PWD/examples/orders" --env AKIRA_DATA_DIR="$PWD/.akira" \
+  -- node "$PWD/dist/server.js"
 ```
 
-In a new harness session, ask it to demonstrate how the order service returns `demo-order` through its HTTP API and its CLI. Have it call `akira_create_session` with that workflow and advance to `EXPLORING`. Then ask it to:
+Start a new Codex session and ask it to demonstrate the order API and CLI workflow using Akira. The example profile provides the `get-order` HTTP and `show-order` terminal actions. The harness should submit `examples/orders/storyboard.json`, capture both actions, verify their evidence, and render the video.
 
-1. Submit [the example storyboard](examples/orders/storyboard.json) using `akira_submit_storyboard`. Pass the returned `artifactId` to `akira_advance_session` with phase `PLANNED`, then advance to `RECORDING`.
-2. Call `akira_list_capture_actions`, then run `akira_capture_http` with `get-order` and `akira_capture_terminal` with `show-order`. Both calls use the same session ID.
-3. Advance to `VERIFYING` and call `akira_verify_storyboard` with both capture artifact IDs. Use `akira_get_artifact` to inspect the returned verification report.
-4. For a complete or partial outcome, pass the verification report ID to `akira_advance_session` with phase `EDITING`. If the report is blocked, it preserves the failed checks and their available evidence. Return to `RECORDING` to capture again.
+For a real browser recording, install Playwright Chromium if needed:
 
-A capture profile is a trusted local JSON file that defines which actions the harness can select. HTTP actions default to GET and support a configured bodyless POST on a loopback endpoint. Neither follows redirects. Terminal actions run configured Node scripts directly, with fixed arguments and an empty inherited environment. Relative script paths resolve from the profile's directory. Use scripts you trust to finish without spawning background jobs.
+```sh
+npx playwright install chromium
+```
 
-Capture actions stop after five seconds or at the session deadline, whichever comes first, and cap captured input at 16 KiB per response or subprocess stream. The saved record includes HTTP status or process exit code, timing, and selected top-level JSON fields. The profile explicitly names public fields and lists accepted strings or permits a number or boolean for a named field. Unapproved fields, raw output, headers and stderr text are discarded. If a body or stdout is outside the supported JSON object format, its saved value is `null`.
+The fixture page is served at `http://127.0.0.1:43137/`. Ask the harness to use `examples/orders/browser-storyboard.json` and the `view-order` action. Browser capture also needs system FFmpeg with VP9 support and `ffprobe` on `PATH`; `doctor --profile examples/orders/actions.json` reports those requirements.
 
-## Storyboard checks
+## Try the distributed example
 
-- A `value` check compares a planned expected value with an observed field. Omit `field` to compare the HTTP status or terminal exit code.
-- A `shared_identifier` check compares identifiers from two captures. Declare stable identifiers in the profile's `identityFields` and include those fields in `publicFields`. Matching identifiers establish the relationship described by the check. Timing and scene titles do not establish causation.
-
-A scene is eligible when all its checks pass. The verification report is `complete` if every scene is eligible, `partial` if some are eligible, and `blocked` if none are eligible. Each check includes the artifact references it evaluated and a reason if it failed. Optional `blockerNotes` let the harness record recovery attempts and next steps alongside the report. Capture evidence must come from Akira's capture tools. Sessions created before storyboard enforcement can return from `PLANNED`, `RECORDING`, or `VERIFYING` to `EXPLORING` to add a storyboard. Their earlier documents remain readable.
-
-## Export the demo
-
-From `EDITING`, have the harness call `akira_compose_demo` with the session ID. It returns the ID of the composition, which is the video timeline. Pass that ID as `compositionId` to `akira_render_demo` along with the session ID. The tool handles `RENDERING` and `COMPLETED` and returns the output directory. If rendering fails, retry the same composition ID while the session is still active. A retry after completion returns the published files.
-
-Akira saves `demo.mp4`, `storyboard.json`, `evidence.json`, `composition.json`, and `captions.srt` together under `.akira/exports/` or the corresponding directory under `AKIRA_DATA_DIR`. Partial videos visibly identify themselves and contain only verified scenes. The evidence file retains the full verification report and the captures referenced by its checks, including evidence for failed checks.
-
-The local renderer uses Remotion and its FFmpeg encoder to produce a 1280 × 720 H.264 video at 24 frames per second. This milestone supports silent exports of up to two minutes, with captions as a separate SRT file. Set `AKIRA_CHROME_PATH` in the MCP server environment to use an installed Chrome or Chromium binary. Otherwise Remotion can download a compatible browser on first use. Allow enough time for the harness tool call to finish. For example, set Codex's `tool_timeout_sec` for Akira to `240` for local rendering.
-
-## Playwright browser capture
-
-The order fixture also serves a real browser page at `http://127.0.0.1:43137/`. Install the Playwright browser with `npx playwright install chromium`. To use installed Chrome, set `AKIRA_CHROME_PATH` and run `npx playwright install ffmpeg`. The capture uses system `ffmpeg` with VP9 encoding and `ffprobe` to crop the clip and read its duration. Submit [the browser storyboard](examples/orders/browser-storyboard.json) and add `akira_capture_browser` with `view-order` to the recording steps.
-
-`view-order` starts a Playwright screencast, clicks **Load order**, waits for the order details, then saves the recording. The profile fixes the page, region, click targets, text selectors, and optional CSS masks. The region must stay the same size and position in the same document during a recording. Capture uses a fresh browser context with same-origin GET requests, blocked service workers and WebSockets, and no redirect following. Use a trusted local demo page and mask private elements inside the selected region.
-
-Browser evidence consists of a continuous recording of the approved region and selected observed text. Akira embeds the recording in the video and includes the browser clip under `media/`. Terminal, Docker, HTTP, and Kafka panels render their captured structured output. To run the live browser test, set `AKIRA_CHROME_PATH` to Chrome or Chromium when running `npm test`.
-
-## Capture a distributed order workflow
-
-After `npm ci` and `npm run build`, start the local example and register its separate capture profile:
+This example uses Docker Compose, Kafka, and a worker service. Start the stack and register its profile:
 
 ```sh
 docker compose -p akira-distributed -f examples/distributed-orders/compose.yaml up -d --build --wait
 codex mcp add akira-distributed --env AKIRA_CAPTURE_PROFILE="$PWD/examples/distributed-orders/actions.json" \
-  --env AKIRA_DATA_DIR="$PWD/.akira" -- node "$PWD/dist/server.js"
+  --env AKIRA_PROJECT_ROOT="$PWD/examples/distributed-orders" --env AKIRA_DATA_DIR="$PWD/.akira" \
+  -- node "$PWD/dist/server.js"
 ```
 
-Ask the harness to use [the distributed storyboard](examples/distributed-orders/storyboard.json). In `RECORDING`, run the named `submit-order` HTTP action first, observe the `OrderCreated` event with `akira_capture_kafka`, then collect `inspect-worker`, `observe-worker-log`, and `observe-worker-events` with their corresponding `akira_capture_docker_*` tools. If the worker has yet to log the order, repeat the log capture. Verify all five artifacts together, then compose and render the eligible scenes.
+In a new Codex session, ask Akira to demonstrate the distributed order workflow using `examples/distributed-orders/storyboard.json`. The harness submits the order, captures its Kafka event and worker state/logs, verifies the evidence, then renders.
 
-- Docker actions read one configured container's state, recent structured logs, or retained lifecycle events. They use `/var/run/docker.sock` by default, with `AKIRA_DOCKER_SOCKET` available for another local socket. The process needs access to that socket. Lifecycle capture covers a configured lookback rather than a live subscription.
-- Kafka observation starts a separate consumer group for one configured topic and searches its retained records during a bounded window. It disables automatic offset commits and disconnects after capture. This local adapter expects an unauthenticated broker advertising `127.0.0.1`. It records the matching public fields, topic, partition, and offset. Only a matching JSON message or log line supplies identifier evidence.
-- The fixture uses `demo-run-001`. Use a fresh fixture stack for a fresh run, or update the order ID in all matching actions in the profile before retrying against a broker that already contains the example message. Capture can find matching retained records, so reuse of an ID does not prove a new run.
+The fixture uses the ID `demo-run-001`. Use a fresh stack for each run, or change the ID consistently in the profile if Kafka already retains an earlier message. When finished, remove this disposable stack with:
 
-Stop and remove the example containers with `docker compose -p akira-distributed -f examples/distributed-orders/compose.yaml down -v` when finished with this disposable demo stack.
+```sh
+docker compose -p akira-distributed -f examples/distributed-orders/compose.yaml down -v
+```
 
-## Whole-project demos and Codex subagents
+## Evidence and local limits
 
-Register Akira with `AKIRA_PROJECT_ROOT` set to the absolute path of the trusted repository to explore. It defaults to the server's working directory. The capture profile still supplies the executable workflows. For a whole-project demo, omit `workflow` when creating a session.
+Capture profiles are trusted local JSON files that define the actions the harness may run. HTTP actions target loopback URLs and do not follow redirects. Terminal actions execute configured Node scripts with fixed arguments and an empty inherited environment. Profiles explicitly allow which JSON fields may be saved; raw bodies, headers, and stderr text are discarded. Capture has per-action time and output limits.
 
-1. In `EXPLORING`, call `akira_inspect_repository`. It inventories relevant files and reads Docker Compose service names and `depends_on` relationships. It skips hidden paths and symlinks and reports when its scan limits were reached. The inventory is static evidence.
-2. Submit the source-cited components, relationships, and candidate workflows with `akira_submit_exploration`. Select workflows based on the audience, requested duration, prominence in the project, and available capture actions. An exploration with no capturable representative workflow can be saved before stopping.
-3. Give `akira_submit_storyboard` the final `explorationId` and give each runtime scene its selected `workflowId`. Akira checks that every selected workflow has a scene, that scenes use actions assigned to their workflows, and that the architecture overview and scenes fit the time budget.
-4. Capture and verify as usual. The export prepends an architecture overview labeled as inferred from repository analysis, and `evidence.json` preserves the inventory and exploration alongside verified runtime evidence.
+Kafka capture uses a temporary consumer group, disables automatic offset commits, and disconnects after a bounded observation window. The current Kafka adapter expects a local unauthenticated broker advertising `127.0.0.1`. Docker capture reads configured container state, recent logs, and retained lifecycle events through the local socket.
 
-If a selected workflow is blocked, a whole-project session can return from `VERIFYING` to `EXPLORING` to select a substitute and submit a new storyboard. Capture new evidence for that storyboard. A `coverageGap` in `akira_verify_storyboard` labels the outcome partial when a core capability remains unverified and the available scenes leave the project coverage incomplete.
+Evidence is saved under the configured Akira data directory. With the defaults from `akira init`, the export is under `<project>/.akira/exports/<session-id>/<composition-id>/` and contains:
 
-For a small reproducible example, run the order fixture with `AKIRA_PROJECT_ROOT` pointing at `examples/orders/`. Submit [its exploration](examples/orders/exploration.json) and reuse [its storyboard](examples/orders/storyboard.json) with the returned `explorationId` and `workflowId: "read-order"` on both scenes.
+- `demo.mp4`
+- `storyboard.json`
+- `evidence.json`
+- `composition.json`
+- `captions.srt`
+- `media/` when a scene includes captured browser media
 
-For Codex, place the [three role files](harnesses/codex/agents/) in the target project's `.codex/agents/` and the [Director skill](harnesses/codex/skills/akira-demo/) in its `.agents/skills/akira-demo/`. Register Akira in the parent harness session so that subagents can access it. In a trusted project, ask Codex to use `$akira-demo` and delegate to `akira-explorer`, `akira-producer`, and `akira-reviewer`. The parent stays responsible for stage changes and rendering. The roles hand off session and artifact IDs through the shared Akira server. The skill also describes the same workflow for a single agent.
+The `akira_render_demo` response returns the exact export directory. Session records and JSON artifacts are stored alongside exports under `.akira/sessions.sqlite` and `.akira/artifacts/`.
+
+## Development
+
+```sh
+npm test
+```
+
+This builds the TypeScript project and runs the Vitest suite. Browser capture tests need Chrome or Chromium; set `AKIRA_CHROME_PATH` to its executable path. For example:
+
+```sh
+AKIRA_CHROME_PATH=/usr/bin/google-chrome npm test
+```

@@ -1,23 +1,23 @@
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { bundle } from '@remotion/bundler';
-import { makeCancelSignal, renderMedia, selectComposition } from '@remotion/renderer';
-import { captions, compositionSchema, verificationEvidenceIds } from './composition.js';
+import { makeCancelSignal, renderMedia, renderStill, selectComposition } from '@remotion/renderer';
+import { captions, compositionSchema, verificationEvidenceIds, type DemoComposition } from './composition.js';
 import { explorationArtifactSchema } from './exploration.js';
 import { browserFrameName, browserVideoName } from './media.js';
 import type { SessionStore } from './session-store.js';
+import { browserShotDelay } from './video-timing.js';
 
 export const exportFiles = ['demo.mp4', 'storyboard.json', 'evidence.json', 'composition.json', 'captions.srt'];
 const maxRenderMs = 240_000;
 const entryPoint = fileURLToPath(new URL('./video.js', import.meta.url));
 const rootDir = fileURLToPath(new URL('..', import.meta.url));
 
-export async function renderDemo(store: SessionStore, sessionId: string, compositionId: string, requestSignal: AbortSignal) {
-  const { data } = store.readArtifact(sessionId, compositionId);
-  const composition = compositionSchema.parse(data);
-  const mediaFiles = new Map<string, { id: string; index?: number }>();
+function collectMedia(composition: DemoComposition) {
+  const mediaFiles = new Map<string, { id: string; index?: number; audio?: boolean }>();
   for (const scene of composition.scenes) {
     for (const panel of scene.panels ?? []) {
       if (panel.source !== 'browser') continue;
@@ -27,6 +27,98 @@ export async function renderDemo(store: SessionStore, sessionId: string, composi
       }
     }
   }
+  if (composition.direction?.audio) {
+    const id = composition.direction.audio.artifactId;
+    mediaFiles.set(`${id}-audio.wav`, { id, audio: true });
+  }
+  for (const effect of composition.direction?.effects ?? []) mediaFiles.set(`${effect.artifactId}-audio.wav`, { id: effect.artifactId, audio: true });
+  return mediaFiles;
+}
+
+async function stageMedia(store: SessionStore, sessionId: string, media: string, mediaFiles: ReturnType<typeof collectMedia>) {
+  if (!mediaFiles.size) return;
+  await mkdir(media, { mode: 0o700 });
+  for (const [name, { id, index, audio }] of mediaFiles) {
+    const bytes = audio ? store.readAudio(sessionId, id) : index === undefined ? store.readCaptureVideo(sessionId, id) : store.readCaptureImage(sessionId, id, index);
+    await writeFile(join(media, name), bytes);
+  }
+}
+
+export async function previewDemo(store: SessionStore, sessionId: string, compositionId: string, requested: number[] | undefined, requestSignal: AbortSignal) {
+  const session = store.get(sessionId);
+  const artifact = store.readArtifact(sessionId, compositionId);
+  if (session.status !== 'active' || session.phase !== 'EDITING' || artifact.source !== 'composition' ||
+      artifact.data.storyboardId !== session.storyboardId || artifact.data.verificationId !== session.verificationId) {
+    throw new Error('Preview requires the current verified composition during EDITING.');
+  }
+  const composition = compositionSchema.parse(artifact.data);
+  const candidates = new Set<number>();
+  const warnings: string[] = [];
+  if (composition.opening) candidates.add(Math.floor(composition.opening.durationInFrames / 2));
+  if (composition.overview) candidates.add((composition.opening?.durationInFrames ?? 0) + Math.floor(composition.overview.durationInFrames / 2));
+  for (const scene of composition.scenes) {
+    let start = scene.startFrame;
+    for (const shot of scene.shots ?? [{ durationInFrames: scene.durationInFrames }]) {
+      candidates.add(start + Math.floor(shot.durationInFrames / 2));
+      if ('artifactIds' in shot) {
+        if (shot.motion !== 'cut') candidates.add(start + Math.min(shot.durationInFrames - 1, Math.round(composition.fps * 0.18)));
+        for (const panel of (scene.panels ?? []).filter(panel => panel.source === 'browser' && shot.artifactIds.includes(panel.id))) {
+          if (panel.recordingMs) {
+            const playbackFrames = Math.max(0, panel.recordingMs / 1000 - (shot.mediaStartSeconds ?? 0)) * composition.fps;
+            if (shot.durationInFrames - playbackFrames > composition.fps * 1.5) warnings.push(`${scene.id}: browser recording freezes for more than 1.5 seconds. Shorten this shot.`);
+            if (shot.durationInFrames < (panel.resultObservedMs ?? panel.recordingMs) * composition.fps / 1000 - (shot.mediaStartSeconds ?? 0) * composition.fps) warnings.push(`${scene.id}: the shot ends before its verified browser result.`);
+          }
+        }
+        const delay = browserShotDelay(scene, shot, composition.fps);
+        if (delay) {
+          candidates.add(start + Math.floor(delay / 2));
+          candidates.add(start + Math.min(shot.durationInFrames - 1, delay + composition.fps));
+          if (shot.durationInFrames - delay < composition.fps) warnings.push(`${scene.id}: less than one second remains for the browser result caption.`);
+        }
+        if ((shot.durationInFrames - delay) / composition.fps < Math.max(1, shot.caption.split(/\s+/).length * 0.3)) {
+          warnings.push(`${scene.id}: caption may be too short to read.`);
+        }
+      }
+      start += shot.durationInFrames;
+    }
+  }
+  if (composition.closing) candidates.add(composition.durationInFrames - Math.ceil(composition.closing.durationInFrames / 2));
+  const candidateFrames = [...candidates].sort((a, b) => a - b);
+  const frames = requested ?? (candidateFrames.length <= 8 ? candidateFrames : Array.from({ length: 8 }, (_, i) => candidateFrames[Math.round(i * (candidateFrames.length - 1) / 7)]));
+  if (!frames.length || frames.some((frame) => !Number.isInteger(frame) || frame < 0 || frame >= composition.durationInFrames)) throw new Error('Preview frames must be within the composition.');
+  const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(Math.min(maxRenderMs, Math.max(1, session.deadlineAt - Date.now())))]);
+  const { cancel, cancelSignal } = makeCancelSignal();
+  const workspace = await mkdtemp(join(tmpdir(), 'akira-preview-'));
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    signal.throwIfAborted();
+    const media = join(workspace, 'media');
+    const mediaFiles = collectMedia(composition);
+    await stageMedia(store, sessionId, media, mediaFiles);
+    const serveUrl = await bundle({ entryPoint, rootDir, outDir: join(workspace, 'bundle'), enableCaching: false,
+      ...(mediaFiles.size && { publicDir: media }), onProgress: () => {}, onPublicDirCopyProgress: () => {} });
+    const inputProps = { composition };
+    const browserExecutable = process.env.AKIRA_CHROME_PATH;
+    const config = await selectComposition({ serveUrl, id: 'AkiraDemo', inputProps, browserExecutable, cancelSignal, logLevel: 'error' });
+    const images = [];
+    for (const frame of frames) {
+      signal.throwIfAborted();
+      const still = await renderStill({ serveUrl, composition: config, inputProps, frame, imageFormat: 'jpeg', scale: 0.65,
+        jpegQuality: 75, browserExecutable, cancelSignal, logLevel: 'error' });
+      if (!still.buffer) throw new Error('Preview did not produce an image.');
+      images.push({ frame, data: still.buffer.toString('base64') });
+    }
+    return { frames, candidateFrames, warnings, images };
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    await rm(workspace, { recursive: true, force: true });
+  }
+}
+
+export async function renderDemo(store: SessionStore, sessionId: string, compositionId: string, requestSignal: AbortSignal) {
+  const { data } = store.readArtifact(sessionId, compositionId);
+  const composition = compositionSchema.parse(data);
+  const mediaFiles = collectMedia(composition);
   const files = [...exportFiles, ...Array.from(mediaFiles.keys(), (name) => `media/${name}`)];
   requestSignal.throwIfAborted();
   const session = store.beginRender(sessionId, compositionId);
@@ -54,13 +146,7 @@ export async function renderDemo(store: SessionStore, sessionId: string, composi
     const staging = join(workspace, 'export');
     await mkdir(staging, { mode: 0o700 });
     const media = join(staging, 'media');
-    if (mediaFiles.size) {
-      await mkdir(media, { mode: 0o700 });
-      for (const [name, { id, index }] of mediaFiles) {
-        const bytes = index === undefined ? store.readCaptureVideo(sessionId, id) : store.readCaptureImage(sessionId, id, index);
-        await writeFile(join(media, name), bytes);
-      }
-    }
+    await stageMedia(store, sessionId, media, mediaFiles);
     const json = (name: string, value: unknown) => writeFile(join(staging, name), JSON.stringify(value, null, 2) + '\n');
     await Promise.all([
       json('storyboard.json', storyboard.data),
@@ -77,7 +163,7 @@ export async function renderDemo(store: SessionStore, sessionId: string, composi
     const config = await selectComposition({ serveUrl, id: 'AkiraDemo', inputProps, browserExecutable,
       cancelSignal, logLevel: 'error' });
     await renderMedia({ serveUrl, composition: config, inputProps, cancelSignal, browserExecutable,
-      outputLocation: join(staging, 'demo.mp4'), codec: 'h264', muted: true, logLevel: 'error', concurrency: 2 });
+      outputLocation: join(staging, 'demo.mp4'), codec: 'h264', muted: !composition.direction?.audio && !composition.direction?.effects?.length, logLevel: 'error', concurrency: 2 });
     signal.throwIfAborted();
     return { directory: store.finishRender(sessionId, compositionId, staging), files };
   } finally {

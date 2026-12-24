@@ -1,0 +1,161 @@
+{
+  "actions": {
+    "browse-feed": {
+      "kind": "browser",
+      "url": "http://127.0.0.1:43141/",
+      "region": "#app",
+      "steps": [
+        {
+          "scroll": "#feed",
+          "deltaY": 420
+        }
+      ],
+      "fields": {
+        "feedPosition": "#feed-position"
+      },
+      "publicFields": {
+        "feedPosition": [
+          "More posts in your feed"
+        ]
+      }
+    },
+    "like-post": {
+      "kind": "browser",
+      "url": "http://127.0.0.1:43141/",
+      "region": "#app",
+      "steps": [
+        {
+          "click": "#first-like"
+        }
+      ],
+      "fields": {
+        "liked": "#first-like"
+      },
+      "publicFields": {
+        "liked": [
+          "\u2665 Liked 26"
+        ]
+      }
+    },
+    "publish-post": {
+      "kind": "browser",
+      "url": "http://127.0.0.1:43141/",
+      "region": "#app",
+      "steps": [
+        {
+          "click": "#new-post",
+          "waitFor": "#post-caption"
+        },
+        {
+          "fill": "#post-caption",
+          "text": "First light on the trail"
+        },
+        {
+          "click": "#publish-post",
+          "waitFor": "#new-post-text"
+        }
+      ],
+      "fields": {
+        "caption": "#new-post-text"
+      },
+      "publicFields": {
+        "caption": [
+          "First light on the trail"
+        ]
+      }
+    },
+    "send-chat": {
+      "kind": "browser",
+      "url": "http://127.0.0.1:43141/",
+      "region": "#app",
+      "steps": [
+        {
+          "click": "#open-chat",
+          "waitFor": "#message-input"
+        },
+        {
+          "fill": "#message-input",
+          "text": "Meet at the park at 5?"
+        },
+        {
+          "click": "#send-message",
+          "waitFor": "#sent-message"
+        }
+      ],
+      "fields": {
+        "message": "#sent-message",
+        "screen": "#heading"
+      },
+      "publicFields": {
+        "message": [
+          "Meet at the park at 5?"
+        ],
+        "screen": [
+          "Messages"
+        ]
+      }
+    },
+    "social-journey": {
+      "kind": "browser",
+      "url": "http://127.0.0.1:43141/",
+      "region": "#app",
+      "steps": [
+        {
+          "scroll": "#feed",
+          "deltaY": 420
+        },
+        {
+          "scroll": "#feed",
+          "deltaY": -420
+        },
+        {
+          "click": "#first-like"
+        },
+        {
+          "click": "#new-post",
+          "waitFor": "#post-caption"
+        },
+        {
+          "fill": "#post-caption",
+          "text": "First light on the trail"
+        },
+        {
+          "click": "#publish-post",
+          "waitFor": "#new-post-text"
+        },
+        {
+          "click": "#open-chat",
+          "waitFor": "#message-input"
+        },
+        {
+          "fill": "#message-input",
+          "text": "Meet at the park at 5?"
+        },
+        {
+          "click": "#send-message",
+          "waitFor": "#sent-message"
+        }
+      ],
+      "fields": {
+        "liked": "#first-like",
+        "caption": "#new-post-text",
+        "message": "#sent-message",
+        "screen": "#heading"
+      },
+      "publicFields": {
+        "liked": [
+          "\u2665 Liked 26"
+        ],
+        "caption": [
+          "First light on the trail"
+        ],
+        "message": [
+          "Meet at the park at 5?"
+        ],
+        "screen": [
+          "Messages"
+        ]
+      }
+    }
+  }
+}

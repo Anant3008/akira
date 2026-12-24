@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
-import { maxBrowserFrames } from './media.js';
 import { captureDocker } from './docker-capture.js';
 import { observeKafka } from './kafka-capture.js';
 
@@ -30,13 +29,19 @@ const match = z.strictObject({ field: z.string().min(1).max(100),
   equals: z.union([z.string().max(200), z.number(), z.boolean()]) });
 const container = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
 const selector = z.string().trim().min(1).max(200);
+const browserStep = z.union([
+  z.strictObject({ click: selector, waitFor: selector.optional() }),
+  z.strictObject({ scroll: selector, deltaY: z.number().int().min(-1200).max(1200).refine((value) => value !== 0), waitFor: selector.optional() }),
+  z.strictObject({ fill: selector, text: z.string().min(1).max(200), waitFor: selector.optional() }),
+]);
+export type BrowserStep = z.infer<typeof browserStep>;
 
 const actionSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('http'), url: loopbackUrl, method: z.enum(['GET', 'POST']).default('GET'),
     ...filteredFields }),
   z.strictObject({ kind: z.literal('browser'), url: loopbackUrl, region: selector,
     mask: z.array(selector).max(16).default([]), fields: z.record(z.string().max(80), selector),
-    steps: z.array(z.strictObject({ click: selector, waitFor: selector.optional() })).max(maxBrowserFrames - 1).default([]),
+    steps: z.array(browserStep).max(32).default([]),
     ...filteredFields }),
   z.strictObject({
     kind: z.literal('terminal'),
@@ -180,7 +185,7 @@ export function loadCaptureProfile(path: string | undefined) {
       if (!action || action.kind !== kind) throw new Error('No configured capture action matches this name and kind.');
       const remainingMs = deadlineAt - Date.now();
       if (remainingMs <= 0) throw new Error('Production session is timed_out.');
-      const limit = action.kind === 'kafka' || action.kind === 'browser' ? kafkaTimeoutMs : captureTimeoutMs;
+      const limit = action.kind === 'browser' ? 90_000 : action.kind === 'kafka' ? kafkaTimeoutMs : captureTimeoutMs;
       const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(Math.min(limit, remainingMs))]);
       signal.throwIfAborted();
       const startedAt = new Date().toISOString();

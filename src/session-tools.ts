@@ -1,8 +1,10 @@
+import { directionSchema } from './direction.js';
+import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { actionNameSchema, captureKindSchema, loadCaptureProfile } from './capture.js';
-import { composeDemo, verificationEvidenceIds } from './composition.js';
+import { composeDemo, editPlanSchema, storySchema, verificationEvidenceIds } from './composition.js';
 import { explorationArtifactSchema, explorationSchema, validateExploration, validateProjectStoryboard } from './exploration.js';
 import { inspectRepository } from './repository.js';
 import { artifactSchema, idSchema, nextPhaseSchema, sessionSchema, SessionStore } from './session-store.js';
@@ -153,11 +155,20 @@ export function registerSessionTools(server: McpServer) {
     return result({ artifactId, outcome });
   });
 
-  server.registerTool('akira_compose_demo', {
-    description: 'Build a timeline from verified scenes in EDITING. Partial demos include only scenes whose checks passed.',
-    inputSchema: sessionRef,
+  server.registerTool('akira_import_audio', {
+    description: 'Import a local WAV soundtrack or effect into an EDITING session. Supply a file generated through Sound or provided by the user.',
+    inputSchema: sessionRef.extend({ path: z.string().min(1).max(2000), label: z.string().min(1).max(100).default('Soundtrack') }),
     outputSchema: artifactRef,
-  }, ({ sessionId }) => {
+  }, async ({ sessionId, path, label }) => {
+    if ((await stat(path)).size > 64 * 1024 * 1024) throw new Error('Audio exceeds 64 MiB.');
+    return result({ artifactId: sessions().saveAudio(sessionId, label, await readFile(path)) });
+  });
+
+  server.registerTool('akira_compose_demo', {
+    description: 'Build a timeline from verified scenes in EDITING. Optionally direct shots by scene ID, zero-based verified check indexes, focus artifact ID, layout, motion, and duration. Cover all checks and fill each edited scene duration. Optional story adds opening context and a closing verified check within the project duration budget. Captions are derived from verified observations. Use direction for product theme and optional architecture. Product shots support titles, mediaStartSeconds, camera keyframes (timeSeconds, normalized x/y, zoom), and layered text, shapes and verified media with animated placement. Editorial text must describe source-supported behavior.',
+    inputSchema: sessionRef.extend({ editPlan: editPlanSchema.optional(), story: storySchema.optional(), direction: directionSchema.optional() }),
+    outputSchema: artifactRef,
+  }, ({ sessionId, editPlan, story, direction }) => {
     const session = sessions().get(sessionId);
     if (session.status !== 'active' || session.phase !== 'EDITING' || !session.storyboardId || !session.verificationId) {
       throw new Error('Composition requires an active session in EDITING with a verification report.');
@@ -168,10 +179,26 @@ export function registerSessionTools(server: McpServer) {
     const architecture = plan.explorationId
       ? explorationArtifactSchema.parse(sessions().readArtifact(sessionId, plan.explorationId).data).exploration : undefined;
     const captures = verificationEvidenceIds(verification.data).map((id) => sessions().readArtifact(sessionId, id));
-    const composition = composeDemo(storyboard.id, verification.id, plan, verification.data, architecture, captures);
+    if (direction?.audio) sessions().readAudio(sessionId, direction.audio.artifactId);
+    for (const effect of direction?.effects ?? []) sessions().readAudio(sessionId, effect.artifactId);
+    const composition = composeDemo(storyboard.id, verification.id, plan, verification.data, architecture, captures, editPlan, story, direction);
     return result({ artifactId: sessions().saveArtifact(sessionId, 'Composition', composition, {
       phase: 'EDITING', source: 'composition',
     }) });
+  });
+
+  server.registerTool('akira_preview_demo', {
+    description: 'Render up to eight actual review frames from a verified composition in EDITING. Inspect the returned images and timing warnings, revise the edit plan, and preview again before final rendering.',
+    inputSchema: sessionRef.extend({ compositionId: idSchema, frames: z.array(z.number().int().nonnegative()).min(1).max(8).optional() }),
+    outputSchema: z.object({ frames: z.array(z.number()), candidateFrames: z.array(z.number()), warnings: z.array(z.string()) }),
+    annotations: readOnly,
+  }, async ({ sessionId, compositionId, frames }, { mcpReq }) => {
+    const { previewDemo } = await import('./render.js');
+    const { images, ...metadata } = await previewDemo(sessions(), sessionId, compositionId, frames, mcpReq.signal);
+    return { structuredContent: metadata, content: [
+      { type: 'text' as const, text: JSON.stringify(metadata) },
+      ...images.flatMap(({ frame, data }) => [{ type: 'text' as const, text: `Frame ${frame}` }, { type: 'image' as const, data, mimeType: 'image/jpeg' }]),
+    ] };
   });
 
   server.registerTool('akira_render_demo', {

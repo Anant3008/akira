@@ -46,7 +46,7 @@ export const artifactSchema = z.object({
   id: idSchema,
   label: z.string().trim().min(1).max(100),
   data: z.record(z.string(), z.json()),
-  source: z.enum(['storyboard', 'capture', 'verification', 'composition', 'repository', 'exploration']).optional(),
+  source: z.enum(['storyboard', 'capture', 'verification', 'composition', 'repository', 'exploration', 'audio']).optional(),
 });
 
 type Artifact = z.infer<typeof artifactSchema>;
@@ -254,6 +254,23 @@ export class SessionStore {
       }
       return id;
     });
+  }
+
+  saveAudio(sessionId: string, label: string, bytes: Buffer): string {
+    if (bytes.length > maxBrowserVideoBytes || bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WAVE') {
+      throw new Error('Audio must be a WAV file within 64 MiB.');
+    }
+    const id = this.saveArtifact(sessionId, label, { format: 'wav', bytes: bytes.length }, { phase: 'EDITING', source: 'audio' });
+    const media = join(this.artifactDirectory(sessionId), `${id}.media`);
+    mkdirSync(media, { mode: 0o700 });
+    writeFileSync(join(media, 'audio.wav'), bytes, { flag: 'wx', mode: 0o600 });
+    return id;
+  }
+
+  readAudio(sessionId: string, artifactId: string): Buffer {
+    const artifact = this.readArtifact(sessionId, artifactId);
+    if (artifact.source !== 'audio') throw new Error('Use an imported audio artifact.');
+    return readFileSync(join(this.artifactDirectory(sessionId), `${artifact.id}.media`, 'audio.wav'));
   }
 
   readCaptureVideo(sessionId: string, artifactId: string): Buffer {

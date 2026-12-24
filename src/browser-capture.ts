@@ -5,11 +5,13 @@ import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { maxBrowserVideoBytes, maxBrowserVideoMs } from './media.js';
+import { createBrowserPerformer } from './browser-performance.js';
+import type { BrowserStep } from './capture.js';
 
 const viewport = { width: 1152, height: 648 };
 const execute = promisify(execFile);
 const actionLeadInMs = 650;
-const actionReadMs = 1_150;
+const actionReadMs = 720;
 
 function cropRegion(bounds: { x: number; y: number; width: number; height: number } | null) {
   if (!bounds || bounds.x < 0 || bounds.y < 0 || bounds.x + bounds.width > viewport.width ||
@@ -24,7 +26,7 @@ function cropRegion(bounds: { x: number; y: number; width: number; height: numbe
 
 export async function captureBrowser(action: {
   url: URL; region: string; mask: string[]; fields: Record<string, string>;
-  steps: { click: string; waitFor?: string }[];
+  steps: BrowserStep[];
 }, selectFields: (text: string) => Record<string, string | number | boolean> | null, signal: AbortSignal) {
   const { chromium } = await import('playwright');
   signal.throwIfAborted();
@@ -81,19 +83,44 @@ export async function captureBrowser(action: {
     await checkRegion();
     const raw = join(scratch, 'recording.webm');
     const output = join(scratch, 'approved-region.webm');
-    await page.screencast.showActions({ duration: 500 });
+    const bounds = await region.boundingBox();
+    if (!bounds) throw new Error('The capture region is missing.');
+    const performer = await createBrowserPerformer(page, bounds, signal);
+    const readFields = async (timeout?: number) => selectFields(JSON.stringify(Object.fromEntries(await Promise.all(Object.entries(action.fields).map(async ([name, selector]) => (
+      [name, (await region.locator(selector).innerText({ timeout })).trim()]
+    ))))));
     await page.screencast.start({ path: raw, size: viewport, fps: 24 });
+    const recordingStart = performance.now();
+    const stepTimes: { kind: 'click' | 'fill' | 'scroll'; actionMs: number; readyMs: number; clickMs?: number; startMs: number; x: number; y: number }[] = [];
+    let earlyFields: Awaited<ReturnType<typeof readFields>> = null;
+    let resultObservedMs = 0;
     await setTimeout(actionLeadInMs, undefined, { signal });
-    for (const step of action.steps) {
-      await region.locator(step.click).click();
+    for (const [index, step] of action.steps.entries()) {
+      const startMs = Math.round(performance.now() - recordingStart);
+      const locator = region.locator('click' in step ? step.click : 'fill' in step ? step.fill : step.scroll);
+      if ('fill' in step && await locator.getAttribute('type') === 'password') {
+        throw new Error('Browser capture cannot fill password fields.');
+      }
+      const { normalized, clickPosition } = await performer.approach(locator);
+      if ('click' in step) await performer.press(locator, clickPosition);
+      else if ('fill' in step) await performer.type(locator, step.text, clickPosition);
+      else await performer.scroll(step.deltaY);
+      const actionMs = Math.round(performance.now() - recordingStart);
+      const kind = 'click' in step ? 'click' : 'fill' in step ? 'fill' : 'scroll';
       if (step.waitFor) await region.locator(step.waitFor).waitFor({ state: 'visible' });
       await checkRegion();
+      stepTimes.push({ kind, startMs, ...normalized, actionMs, readyMs: Math.round(performance.now() - recordingStart), ...(kind === 'click' && { clickMs: actionMs }) });
+      if (index === action.steps.length - 1) {
+        try {
+          earlyFields = await readFields(250);
+          resultObservedMs = Math.ceil(performance.now() - recordingStart);
+        } catch { signal.throwIfAborted(); }
+      }
       await setTimeout(actionReadMs, undefined, { signal });
     }
-    const text = Object.fromEntries(await Promise.all(Object.entries(action.fields).map(async ([name, selector]) => (
-      [name, (await region.locator(selector).innerText()).trim()]
-    ))));
+    const fields = await readFields();
     await checkRegion();
+    if (!earlyFields || JSON.stringify(earlyFields) !== JSON.stringify(fields)) resultObservedMs = Math.ceil(performance.now() - recordingStart);
     await page.screencast.stop();
     signal.throwIfAborted();
     await execute('ffmpeg', ['-nostdin', '-v', 'error', '-i', raw, '-vf', crop, '-an', '-c:v', 'libvpx-vp9',
@@ -103,8 +130,8 @@ export async function captureBrowser(action: {
     const recordingMs = Math.round(Number(stdout) * 1000);
     if (!Number.isFinite(recordingMs) || recordingMs <= 0 || recordingMs > maxBrowserVideoMs ||
         (await stat(output)).size > maxBrowserVideoBytes) throw new Error('The browser recording exceeds its capture limits.');
-    return { path: new URL(page.url()).pathname, fields: selectFields(JSON.stringify(text)), recordingMs,
-      recording: await readFile(output, { signal }) };
+    return { path: new URL(page.url()).pathname, fields, recordingMs, stepTimes, resultObservedMs: Math.min(recordingMs, resultObservedMs),
+      captureStyle: 'natural', viewport: { width: bounds.width, height: bounds.height }, recording: await readFile(output, { signal }) };
   } finally {
     signal.removeEventListener('abort', close);
     try {

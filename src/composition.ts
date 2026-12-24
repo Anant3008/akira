@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { cameraKeyframeSchema, directionSchema, layerSchema, validateKeyframeTimes, type DemoDirection } from './direction.js';
 import { maxBrowserFrames, maxBrowserVideoMs } from './media.js';
 import { explorationSchema, type Exploration } from './exploration.js';
 import { storyboardSchema } from './storyboard.js';
+import { browserShotDelay } from './video-timing.js';
 
 const primitive = z.union([z.string(), z.number(), z.boolean()]);
 const proof = z.object({
@@ -19,20 +21,51 @@ const panelSchema = z.object({
   id: z.uuid(), source: z.enum(['http', 'terminal', 'docker', 'kafka', 'browser']),
   title: z.string(), detail: z.string(), body: z.string(), frameCount: z.number().int().min(0).max(maxBrowserFrames),
   recordingMs: z.number().int().min(1).max(maxBrowserVideoMs).optional(),
+  stepTimes: z.array(z.object({ kind: z.enum(['click', 'fill', 'scroll']), startMs: z.number().nonnegative().optional(), actionMs: z.number().nonnegative(), readyMs: z.number().nonnegative(), x: z.number().min(0).max(1).optional(), y: z.number().min(0).max(1).optional() })).optional(),
+  resultObservedMs: z.number().int().nonnegative().max(maxBrowserVideoMs).optional(),
+});
+const shotInputSchema = z.strictObject({
+  durationSeconds: z.number().int().min(1).max(120),
+  checkIndexes: z.array(z.number().int().min(0).max(7)).min(1).max(8),
+  captionCheckIndex: z.number().int().min(0).max(7).optional(),
+  focusArtifactId: z.uuid().optional(),
+  layout: z.enum(['evidence', 'spotlight', 'product']).optional(),
+  title: z.string().min(1).max(100).optional(),
+  subtitle: z.string().max(180).optional(),
+  mediaStartSeconds: z.number().min(0).max(60).default(0),
+  camera: z.array(cameraKeyframeSchema).min(1).max(32).optional(),
+  layers: z.array(layerSchema).max(24).optional(),
+  motion: z.enum(['cut', 'fade', 'slide', 'zoom', 'wipe']).default('fade'),
+});
+export const editPlanSchema = z.array(z.strictObject({
+  sceneId: z.string(), shots: z.array(shotInputSchema).min(1).max(8),
+})).max(12);
+export const storySchema = z.strictObject({
+  openingSeconds: z.number().int().min(2).max(6),
+  closingSeconds: z.number().int().min(2).max(6),
+  closingSceneId: z.string(), closingCheckIndex: z.number().int().min(0).max(7),
+});
+const shotSchema = shotInputSchema.extend({
+  durationInFrames: z.number().int().positive(), caption: z.string(),
+  artifactIds: z.array(z.uuid()),
 });
 const sceneSchema = z.object({
   id: z.string(), heading: z.string(), startFrame: z.number().int().nonnegative(),
   durationInFrames: z.number().int().positive(), rows: z.array(rowSchema).min(1).max(8),
   panels: z.array(panelSchema).optional(),
+  shots: z.array(shotSchema).optional(),
 });
 
 export const compositionSchema = z.object({
+  direction: directionSchema.optional(),
   title: z.string(), outcome: reportSchema.shape.outcome, totalScenes: z.number().int().positive(),
   storyboardId: z.uuid(), verificationId: z.uuid(),
   explorationId: z.uuid().optional(),
   overview: explorationSchema.pick({ purpose: true, components: true, relationships: true }).extend({
     durationInFrames: z.number().int().positive(),
   }).optional(),
+  opening: z.object({ purpose: z.string().optional(), durationInFrames: z.number().int().positive() }).optional(),
+  closing: z.object({ caption: z.string(), value: z.string(), sceneId: z.string(), checkIndex: z.number().int().nonnegative(), durationInFrames: z.number().int().positive() }).optional(),
   fps: z.literal(24), width: z.literal(1280), height: z.literal(720),
   durationInFrames: z.number().int().positive(), scenes: z.array(sceneSchema).min(1),
 });
@@ -42,10 +75,77 @@ const fps = 24;
 const maxDurationSeconds = 120;
 type CaptureArtifact = { id: string; data: Record<string, unknown> };
 
+function observationCaption(row: z.infer<typeof rowSchema>, panels: z.infer<typeof panelSchema>[] = []) {
+  if (row.artifactIds.length > 1) return `The matching identifier ${row.value} links these observations.`;
+  const [action, field] = row.label.split(' · ');
+  const name = action.replaceAll('-', ' ');
+  const panel = panels.find((item) => row.artifactIds.includes(item.id));
+  if (field === 'HTTP status') {
+    if (row.value === '202') return 'The API accepted the request for processing (HTTP 202).';
+    if (row.value === '200') return 'The API returned a successful response (HTTP 200).';
+    return `The ${name} request returned HTTP ${row.value}.`;
+  }
+  if (field === 'Exit code') return `The ${name} command returned exit code ${row.value}.`;
+  if (panel?.source === 'browser') return row.value.replace(/[.!?]+$/, '') + (/[!?]$/.test(row.value) ? row.value.at(-1) : '.');
+  if (panel?.source === 'kafka') return `The Kafka message contains ${field}: ${row.value}.`;
+  if (panel?.source === 'docker' && panel.detail.startsWith('Logs')) return `The container log reports ${field}: ${row.value}.`;
+  return `The ${name} capture reports ${field}: ${row.value}.`;
+}
+
+function planShots(sceneId: string, seconds: number, rows: z.infer<typeof rowSchema>[],
+  panels: z.infer<typeof panelSchema>[], requested?: z.infer<typeof shotInputSchema>[]) {
+  const indexes = rows.map((_, index) => index);
+  const canSplit = panels.length > 1 && !panels.some((panel) => panel.source === 'browser') &&
+    rows.length > 1 && seconds >= rows.length * 3;
+  const defaults: z.infer<typeof shotInputSchema>[] = canSplit ? indexes.map((index) => ({
+    durationSeconds: Math.floor(seconds / rows.length) + (index === 0 ? seconds % rows.length : 0),
+    checkIndexes: [index], motion: index === 0 ? 'fade' : 'slide', mediaStartSeconds: 0,
+  })) : [{ durationSeconds: seconds, checkIndexes: indexes, motion: 'fade', mediaStartSeconds: 0 }];
+  const shots = requested ?? defaults;
+  if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== seconds ||
+      indexes.some((index) => !shots.some((shot) => shot.checkIndexes.includes(index)))) {
+    throw new Error(`Shots for ${sceneId} must cover every verified check and fill the scene duration.`);
+  }
+  return shots.map((shot) => {
+    const selected = shot.checkIndexes.map((index) => rows[index]);
+    if (selected.some((row) => !row)) throw new Error(`Unknown check index in scene ${sceneId}.`);
+    const artifactIds = [...new Set(selected.flatMap((row) => row.artifactIds))];
+    if (shot.focusArtifactId && !artifactIds.includes(shot.focusArtifactId)) {
+      throw new Error(`Focus artifact must belong to a selected verified check in scene ${sceneId}.`);
+    }
+    const captionIndex = shot.captionCheckIndex ?? shot.checkIndexes[0];
+    if (!shot.checkIndexes.includes(captionIndex)) throw new Error(`Caption check must be selected in scene ${sceneId}.`);
+    const canSpotlight = artifactIds.length === 1 && !panels.some((panel) =>
+      artifactIds.includes(panel.id) && panel.source === 'browser');
+    if (shot.layout === 'spotlight' && !canSpotlight) throw new Error(`Spotlight requires one non-browser artifact in scene ${sceneId}.`);
+    const layout = shot.layout ?? (canSpotlight ? 'spotlight' : 'evidence');
+    validateKeyframeTimes(shot.camera, shot.durationSeconds);
+    for (const layer of shot.layers ?? []) {
+      validateKeyframeTimes(layer.keyframes, shot.durationSeconds);
+      if (layer.startSeconds >= shot.durationSeconds || (layer.endSeconds !== undefined &&
+          (layer.endSeconds <= layer.startSeconds || layer.endSeconds > shot.durationSeconds))) {
+        throw new Error('Layer times must fit inside the shot.');
+      }
+      if (layer.type === 'media' && (!artifactIds.includes(layer.artifactId) || !panels.some(panel => panel.id === layer.artifactId && panel.source === 'browser'))) {
+        throw new Error('Media layers must reference selected verified artifacts with browser media.');
+      }
+    }
+    for (const panel of panels.filter(panel => panel.source === 'browser' && artifactIds.includes(panel.id))) {
+      if (panel.recordingMs && shot.mediaStartSeconds * 1000 >= panel.recordingMs) throw new Error('Media trim begins after the recording ends.');
+      if (shot.mediaStartSeconds * 1000 > (panel.stepTimes?.[0]?.startMs ?? panel.stepTimes?.[0]?.actionMs ?? panel.resultObservedMs ?? panel.recordingMs ?? 0)) throw new Error('Media trim must preserve the action before its result.');
+    }
+    if (layout === 'product' && !panels.some(panel => panel.source === 'browser' && artifactIds.includes(panel.id))) {
+      throw new Error('Product layout requires recorded browser evidence.');
+    }
+    return { ...shot, layout, durationInFrames: shot.durationSeconds * fps, artifactIds,
+      caption: observationCaption(rows[captionIndex], panels) };
+  });
+}
+
 function evidencePanel({ id, data }: CaptureArtifact): z.infer<typeof panelSchema> | null {
   const capture = z.object({ kind: z.string(), action: z.string(), path: z.string().optional(),
     request: z.object({ method: z.string(), path: z.string() }).optional(), status: z.number().optional(),
-    exitCode: z.number().optional(), frameCount: panelSchema.shape.frameCount.default(0), recordingMs: panelSchema.shape.recordingMs,
+    exitCode: z.number().optional(), frameCount: panelSchema.shape.frameCount.default(0), recordingMs: panelSchema.shape.recordingMs, stepTimes: panelSchema.shape.stepTimes, resultObservedMs: panelSchema.shape.resultObservedMs,
     container: z.string().optional(), stream: z.string().nullish(), topic: z.string().optional(),
     partition: z.number().nullish(), offset: z.string().nullish(),
     events: z.array(z.object({ action: z.string(), timestampSeconds: z.number() })).optional(),
@@ -56,7 +156,7 @@ function evidencePanel({ id, data }: CaptureArtifact): z.infer<typeof panelSchem
   const panel = { id, title: capture.action, detail: '', body: '', frameCount: 0 };
   switch (capture.kind) {
     case 'browser': return { ...panel, source: 'browser', title: capture.path ?? capture.action,
-      detail: 'Playwright capture', body: json(capture.fields), frameCount: capture.frameCount, recordingMs: capture.recordingMs };
+      detail: 'Playwright capture', body: json(capture.fields), frameCount: capture.frameCount, recordingMs: capture.recordingMs, resultObservedMs: capture.resultObservedMs, stepTimes: capture.stepTimes };
     case 'http': return { ...panel, source: 'http',
       title: capture.request ? `${capture.request.method} ${capture.request.path}` : capture.action,
       detail: capture.status === undefined ? '' : `HTTP ${capture.status}`, body: json(capture.body) };
@@ -81,19 +181,24 @@ export function verificationEvidenceIds(evidence: unknown): string[] {
 }
 
 export function composeDemo(storyboardId: string, verificationId: string, plan: unknown, evidence: unknown,
-  architecture?: Exploration, captures: CaptureArtifact[] = []): DemoComposition {
+  architecture?: Exploration, captures: CaptureArtifact[] = [], editPlan?: z.infer<typeof editPlanSchema>, story?: z.infer<typeof storySchema>, direction?: DemoDirection): DemoComposition {
   const storyboard = storyboardSchema.parse(plan);
   const report = reportSchema.parse(evidence);
   const scenes: DemoComposition['scenes'] = [];
   const captured = new Map(captures.map((artifact) => [artifact.id, artifact]));
+  const edits = new Map(editPlan?.map((edit) => [edit.sceneId, edit.shots]));
+  if (edits.size !== (editPlan?.length ?? 0) || [...edits.keys()].some((id) => !report.scenes.some((scene) => scene.id === id && scene.verified))) {
+    throw new Error('Edit plans must reference unique verified scenes.');
+  }
   if (Boolean(storyboard.explorationId) !== Boolean(architecture)) {
     throw new Error('Whole-project compositions require their submitted architecture overview.');
   }
-  const overview = architecture && {
+  const overview = architecture && (!direction || direction.showArchitecture) ? {
     purpose: architecture.purpose, components: architecture.components, relationships: architecture.relationships,
     durationInFrames: architecture.overviewSeconds * fps,
-  };
-  let startFrame = overview?.durationInFrames ?? 0;
+  } : undefined;
+  const opening = story && { purpose: architecture?.purpose, durationInFrames: story.openingSeconds * fps };
+  let startFrame = (opening?.durationInFrames ?? 0) + (overview?.durationInFrames ?? 0);
   for (const scene of storyboard.scenes) {
     const verified = report.scenes.find(({ id }) => id === scene.id);
     if (!verified?.verified) continue;
@@ -109,21 +214,37 @@ export function composeDemo(storyboardId: string, verificationId: string, plan: 
       const field = check.field ?? (check.kind === 'http' ? 'HTTP status' : 'Exit code');
       return { label: `${check.action} · ${field}`, value: String(observed), artifactIds };
     });
-    const durationInFrames = scene.durationSeconds * fps;
     const panels = [...new Set(rows.flatMap((row) => row.artifactIds))].flatMap((id) => {
       const artifact = captured.get(id);
       const panel = artifact && evidencePanel(artifact);
       return panel ? [panel] : [];
     });
-    scenes.push({ id: scene.id, heading: 'Verified observations', startFrame, durationInFrames, rows, panels });
+    const recordedSeconds = Math.max(0, ...panels.filter(panel => panel.source === 'browser').map(panel => (panel.recordingMs ?? 0) / 1000));
+    const requestedShots = edits.get(scene.id);
+    const seconds = direction?.style === 'product' && direction.fitRecordedDuration && recordedSeconds
+      ? requestedShots ? requestedShots.reduce((total, shot) => total + shot.durationSeconds, 0)
+        : Math.min(scene.durationSeconds, Math.ceil(recordedSeconds + 0.4)) : scene.durationSeconds;
+    if (seconds > scene.durationSeconds) throw new Error('Directed shots exceed the planned scene budget.');
+    const durationInFrames = seconds * fps;
+    const shots = planShots(scene.id, seconds, rows, panels, edits.get(scene.id));
+    scenes.push({ id: scene.id, heading: scene.title, startFrame, durationInFrames, rows, panels, shots });
     startFrame += durationInFrames;
   }
-  if (!scenes.length || startFrame > fps * maxDurationSeconds) {
+  const closingScene = story && scenes.find((scene) => scene.id === story.closingSceneId);
+  const closingRow = story && closingScene?.rows[story.closingCheckIndex];
+  if (story && !closingRow) throw new Error('Closing takeaway must reference a verified scene check.');
+  const closing = story && closingRow && { caption: observationCaption(closingRow, closingScene?.panels), value: closingRow.value,
+    sceneId: story.closingSceneId, checkIndex: story.closingCheckIndex, durationInFrames: story.closingSeconds * fps };
+  const totalFrames = startFrame + (closing?.durationInFrames ?? 0);
+  if (architecture && totalFrames > architecture.durationSeconds * fps) {
+    throw new Error('Opening, overview, runtime scenes and closing exceed the requested project duration.');
+  }
+  if (!scenes.length || totalFrames > fps * maxDurationSeconds) {
     throw new Error('A local export requires verified scenes totaling between 1 and 120 seconds.');
   }
-  return compositionSchema.parse({ title: storyboard.title, outcome: report.outcome, explorationId: storyboard.explorationId, overview,
-    totalScenes: storyboard.scenes.length, storyboardId, verificationId, fps, width: 1280, height: 720,
-    durationInFrames: startFrame, scenes });
+  return compositionSchema.parse({ direction, title: storyboard.title, outcome: report.outcome, explorationId: storyboard.explorationId, overview,
+    opening, closing, totalScenes: storyboard.scenes.length, storyboardId, verificationId, fps, width: 1280, height: 720,
+    durationInFrames: totalFrames, scenes });
 }
 
 function timestamp(frame: number, fps: number): string {
@@ -137,19 +258,33 @@ function timestamp(frame: number, fps: number): string {
 
 export function captions(composition: DemoComposition): string {
   const partialLabel = `Partial demo. ${composition.scenes.length} of ${composition.totalScenes} scenes verified.`;
+  const opening = composition.opening ? ['1', `00:00:00,000 --> ${timestamp(composition.opening.durationInFrames, composition.fps)}`,
+    ...(composition.outcome === 'partial' ? [partialLabel] : []), (composition.direction?.openingTitle ?? composition.title), ...((composition.direction?.openingDetail ?? composition.opening.purpose) ? [composition.direction?.openingDetail ?? composition.opening.purpose] : [])].join('\n') : null;
+  const overviewStart = composition.opening?.durationInFrames ?? 0;
   const introduction = composition.overview ? [
-    '1', `00:00:00,000 --> ${timestamp(composition.overview.durationInFrames, composition.fps)}`,
-    ...(composition.outcome === 'partial' ? [partialLabel] : []),
+    opening ? '2' : '1', `${timestamp(overviewStart, composition.fps)} --> ${timestamp(overviewStart + composition.overview.durationInFrames, composition.fps)}`,
+    ...(composition.outcome === 'partial' && !opening ? [partialLabel] : []),
     `Architecture inferred from repository analysis. ${composition.overview.purpose}`.replace(/\s+/g, ' '),
   ].join('\n') : null;
-  const scenes = composition.scenes.map((scene, index) => {
-    const start = timestamp(scene.startFrame, composition.fps);
-    const end = timestamp(scene.startFrame + scene.durationInFrames, composition.fps);
-    const lines = scene.rows.map(({ label, value }) => `${label}: ${value}`.replace(/\s+/g, ' ').trim());
-    if (index === 0 && !introduction && composition.outcome === 'partial') {
-      lines.unshift(partialLabel);
-    }
-    return [`${index + (introduction ? 2 : 1)}`, `${start} --> ${end}`, ...lines].join('\n');
+  let cue = 1 + Number(Boolean(opening)) + Number(Boolean(introduction));
+  const scenes = composition.scenes.flatMap((scene) => {
+    let frame = scene.startFrame;
+    const shots = scene.shots ?? [{ durationInFrames: scene.durationInFrames,
+      caption: scene.rows.map(({ label, value }) => `${label}: ${value}`).join('\n') }];
+    return shots.flatMap((shot) => {
+      const start = timestamp(frame, composition.fps);
+      const delay = 'artifactIds' in shot ? browserShotDelay(scene, shot, composition.fps) : 0;
+      const delayedStart = timestamp(frame + delay, composition.fps);
+      frame += shot.durationInFrames;
+      const end = timestamp(frame, composition.fps);
+      const lines = [shot.caption.replace(/\s+/g, ' ').trim()];
+      const firstPartial = cue === 1 && composition.outcome === 'partial';
+      if (firstPartial && !delay) lines.unshift(partialLabel);
+      if (!delay) return [[`${cue++}`, `${start} --> ${end}`, ...lines].join('\n')];
+      const playback = [`${cue++}`, `${start} --> ${delayedStart}`, ...(firstPartial ? [partialLabel] : []), composition.direction?.style === 'product' ? ('subtitle' in shot && shot.subtitle || scene.heading) : 'Recorded browser interaction.'].join('\n');
+      return delay < shot.durationInFrames ? [playback, [`${cue++}`, `${delayedStart} --> ${end}`, ...lines].join('\n')] : [playback];
+    });
   });
-  return [introduction, ...scenes].filter(Boolean).join('\n\n') + '\n';
+  const closing = composition.closing ? [`${cue}`, `${timestamp(composition.durationInFrames - composition.closing.durationInFrames, composition.fps)} --> ${timestamp(composition.durationInFrames, composition.fps)}`, ...(composition.direction?.closingTitle ? [composition.direction.closingTitle] : []), composition.closing.caption].join('\n') : null;
+  return [opening, introduction, ...scenes, closing].filter(Boolean).join('\n\n') + '\n';
 }

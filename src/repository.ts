@@ -10,7 +10,7 @@ const maxComposeBytes = 64 * 1024;
 const excludedDirs = new Set(['node_modules', 'dist', 'build', 'vendor', 'target', 'coverage', '__pycache__']);
 const composeName = /^(?:docker-)?compose(?:\.[a-z0-9_-]+)?\.ya?ml$/i;
 const manifestName = /^(?:package\.json|pyproject\.toml|requirements\.txt|go\.mod|Cargo\.toml|Dockerfile|Makefile|README(?:\.md)?|pom\.xml)$/i;
-const sourceName = /\.(?:tsx?|jsx?|mjs|cjs|py|go|rs|java|sh|sql)$/i;
+const sourceName = /\.(?:tsx?|jsx?|mjs|cjs|html?|css|scss|sass|less|vue|svelte|py|go|rs|java|sh|sql)$/i;
 const privateName = /(?:credential|secret|private[-_]?key|^id_rsa|^id_ed25519)/i;
 
 const servicesSchema = z.object({ services: z.record(z.string().max(100), z.object({
