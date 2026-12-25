@@ -45,3 +45,7 @@ When the browser triggers a backend operation, explicitly allow its exact same-o
 ## Automatic direction defaults
 
 Omit `direction` from `akira_compose_demo` to infer a theme from verified browser CSS metadata and generate source-specific backend stages with guided inspection. Inspect previews before accepting these defaults. For bespoke layouts, audio or detailed editorial controls, supply explicit direction and edit plans. Existing recordings without visual metadata use fallback styling. The generated layout focuses one backend observation per scene; add explicit shots when other verified details need emphasis.
+
+## Crash recovery and retries
+
+After an interruption, call `akira_get_recovery_state` with the existing session ID and preserve the data directory. Retry a capture with the same `operationKey` to reuse saved evidence; the default key is `kind:action`. An unresolved capture claim means in-progress or unknown outcome. Do not automatically repeat it with a different key. Inspect the target system first. Supply a new key only for an intentional new execution, including recapture in a later recording attempt. For renders, retry the same composition; leases and finished-export checkpoints protect publication and do not repeat capture actions. Use `akira_resume_session` only to explicitly extend a timed-out session. Cancelled sessions remain cancelled. See docs/crash-recovery.md.

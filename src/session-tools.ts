@@ -44,6 +44,16 @@ export function registerSessionTools(server: McpServer) {
     annotations: readOnly,
   }, ({ sessionId }) => result({ ...sessions().get(sessionId), artifactIds: sessions().artifactIds(sessionId) }));
 
+  server.registerTool('akira_get_recovery_state', {
+    description: 'Read persisted capture operations and render state after interruption. A null artifactId means in progress or unknown outcome; never automatically repeat such a capture. Render leases expire after 30 seconds without renewal.',
+    inputSchema: sessionRef, annotations: readOnly,
+  }, ({sessionId}) => result({session:sessions().get(sessionId),operations:sessions().captureOperations(sessionId),render:sessions().renderRecovery(sessionId),artifactIds:sessions().artifactIds(sessionId)}));
+
+  server.registerTool('akira_resume_session', {
+    description: 'Explicitly extend a timed-out session with a new deadline and preserve its phase, captures and checkpoints. Does not resume cancelled or completed sessions, or repeat external actions.',
+    inputSchema: sessionRef.extend({timeoutSeconds:z.number().int().min(1).max(86_400).default(3600)}), outputSchema:sessionSchema,
+  }, ({sessionId,timeoutSeconds}) => result(sessions().resume(sessionId,timeoutSeconds)));
+
   server.registerTool('akira_list_sessions', {
     description: 'List up to 20 recent production sessions in this data directory.',
     inputSchema: z.strictObject({}),
@@ -235,19 +245,22 @@ export function registerSessionTools(server: McpServer) {
 
   for (const kind of captureKindSchema.options) {
     server.registerTool(`akira_capture_${kind}`, {
-      description: `Run a predefined ${kind} action during RECORDING and save filtered evidence to the session.`,
-      inputSchema: sessionRef.extend({ action: actionNameSchema }),
+      description: `Run a predefined ${kind} action during RECORDING and save filtered evidence. Retries reuse the same operationKey (defaults to kind:action). Saved results are returned without repeating execution. Unknown outcomes block replay. Use a new key only to intentionally execute again after checking the target system.`,
+      inputSchema: sessionRef.extend({ action: actionNameSchema, operationKey: z.string().regex(/^[a-zA-Z0-9:_-]{1,160}$/).optional() }),
       outputSchema: artifactRef,
-    }, async ({ sessionId, action }, { mcpReq }) => {
+    }, async ({ sessionId, action, operationKey }, { mcpReq }) => {
       const session = sessions().get(sessionId);
       if (session.status !== 'active' || session.phase !== 'RECORDING') {
         throw new Error('Capturing requires an active session in the RECORDING phase.');
       }
       if (!session.storyboardId) throw new Error('Return to EXPLORING and submit a storyboard before recording.');
+      const key = operationKey ?? `${kind}:${action}`;
+      const cached = sessions().claimCapture(sessionId, key, kind, action);
+      if (cached) return result({ artifactId: cached });
       const { recording, data: evidence } = await profile().run(action, kind, session.deadlineAt, mcpReq.signal);
-      const data = artifactSchema.shape.data.parse({ ...evidence, storyboardId: session.storyboardId });
+      const data = artifactSchema.shape.data.parse({ ...evidence, storyboardId: session.storyboardId, recordingAttempt: session.recordingAttempt, operationKey: key });
       return result({ artifactId: sessions().saveArtifact(sessionId, action, data, {
-        phase: 'RECORDING', source: 'capture', recordingAttempt: session.recordingAttempt, recording,
+        phase: 'RECORDING', source: 'capture', recordingAttempt: session.recordingAttempt, recording, operationKey: key,
       }) });
     });
   }

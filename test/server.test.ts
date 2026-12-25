@@ -288,3 +288,42 @@ test('builds a whole-project composition with cited architecture and verified ru
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test('capture retries across server restarts never resend successful or ambiguous POSTs', {timeout:20_000}, async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'akira-post-recovery-'));
+  let successful=0,ambiguous=0;
+  const target=createServer((request,response)=>{
+    if(request.url==='/ambiguous'){ambiguous++;request.socket.destroy();return;}
+    successful++;response.writeHead(202,{'content-type':'application/json'}).end('{}');
+  });
+  const call=async(client:Client,name:string,args:Record<string,unknown>)=>{
+    const result=await client.callTool({name:'akira_'+name,arguments:args});
+    expect(result.isError).not.toBe(true);return result.structuredContent as Record<string,unknown>;
+  };
+  try {
+    target.listen(0,'127.0.0.1');await once(target,'listening');
+    const address=target.address();if(!address||typeof address==='string')throw new Error('Expected TCP listener');
+    const profile=join(directory,'actions.json');
+    await writeFile(profile,JSON.stringify({actions:Object.fromEntries(['submit','ambiguous'].map(name=>[name,{kind:'http',method:'POST',url:`http://127.0.0.1:${address.port}/${name}`,publicFields:{}}]))}));
+    let sessionId:string,artifactId:unknown;
+    await withServer(async client=>{
+      sessionId=(await call(client,'create_session',{workflow:'Recover a POST'})).id as string;
+      await call(client,'advance_session',{sessionId,phase:'EXPLORING'});
+      const plan=await call(client,'submit_storyboard',{sessionId,storyboard:{title:'POST',scenes:[{id:'post',title:'POST',durationSeconds:3,checks:[{type:'value',kind:'http',action:'submit',equals:202}]}]}});
+      await call(client,'advance_session',{sessionId,phase:'PLANNED',artifactId:plan.artifactId});
+      await call(client,'advance_session',{sessionId,phase:'RECORDING'});
+      artifactId=(await call(client,'capture_http',{sessionId,action:'submit'})).artifactId;
+      const unknown=await client.callTool({name:'akira_capture_http',arguments:{sessionId,action:'ambiguous'}});expect(unknown.isError).toBe(true);
+    },directory,profile);
+    await withServer(async client=>{
+      expect((await call(client,'capture_http',{sessionId,action:'submit'})).artifactId).toBe(artifactId);
+      const unknown=await client.callTool({name:'akira_capture_http',arguments:{sessionId,action:'ambiguous'}});
+      expect(unknown.isError).toBe(true);expect(JSON.stringify(unknown.content)).toContain('unknown');
+      const recovery=await call(client,'get_recovery_state',{sessionId});
+      expect(recovery.operations).toEqual(expect.arrayContaining([expect.objectContaining({action:'ambiguous',artifactId:null})]));
+      const next=await call(client,'capture_http',{sessionId,action:'submit',operationKey:'intentional-second-order'});
+      expect(next.artifactId).not.toBe(artifactId);
+    },directory,profile);
+    expect(successful).toBe(2);expect(ambiguous).toBe(1);
+  }finally{target.close();await rm(directory,{recursive:true,force:true});}
+});

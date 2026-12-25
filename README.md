@@ -157,6 +157,10 @@ The fixture uses the ID `demo-run-001`. Use a fresh stack for each run, or chang
 docker compose -p akira-distributed -f examples/distributed-orders/compose.yaml down -v
 ```
 
+## Recovery and retries
+
+Capture tools persist an operation key before executing. Repeating a completed operation returns its artifact; an unknown outcome blocks automatic replay. Render retries use saved evidence, ownership leases and completed-export checkpoints. `akira_get_recovery_state` shows persisted progress, and `akira_resume_session` explicitly extends a timed-out session. See [crash recovery](docs/crash-recovery.md) for safe retry and intentional recapture examples.
+
 ## Evidence and local limits
 
 Capture profiles are trusted local JSON files that define the actions the harness may run. HTTP actions target loopback URLs and do not follow redirects. Terminal actions execute configured Node scripts with fixed arguments and an empty inherited environment. Profiles explicitly allow which JSON fields may be saved; raw bodies, headers, and stderr text are discarded. Capture has per-action time and output limits.

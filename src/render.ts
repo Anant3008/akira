@@ -153,11 +153,21 @@ export async function renderDemo(store: SessionStore, sessionId: string, composi
   if (remainingMs <= 0) throw new Error('Production session is timed_out.');
   const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(Math.min(maxRenderMs, remainingMs))]);
   const { cancel, cancelSignal } = makeCancelSignal();
-  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-  const workspace = await mkdtemp(join(dirname(destination), '.render-'));
+  const owner = store.claimRender(sessionId, compositionId);
+  const heartbeat = setInterval(() => {
+    try { store.renewRender(sessionId, owner); } catch { cancel(); }
+  }, 5_000);
+  let workspace: string | undefined;
   signal.addEventListener('abort', cancel, { once: true });
   try {
     signal.throwIfAborted();
+    const ready = store.readyRenderPath(sessionId, compositionId);
+    if (existsSync(ready)) {
+      if (!files.every(file => existsSync(join(ready, file)))) throw new Error('The render checkpoint is missing files.');
+      return { directory: store.finishRender(sessionId, compositionId, ready, owner), files };
+    }
+    await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+    workspace = await mkdtemp(join(dirname(destination), '.render-'));
     const staging = join(workspace, 'export');
     await mkdir(staging, { mode: 0o700 });
     const media = join(staging, 'media');
@@ -180,9 +190,12 @@ export async function renderDemo(store: SessionStore, sessionId: string, composi
     await renderMedia({ serveUrl, composition: config, inputProps, cancelSignal, browserExecutable,
       outputLocation: join(staging, 'demo.mp4'), codec: 'h264', muted: !composition.direction?.audio && !composition.direction?.effects?.length, logLevel: 'error', concurrency: 2 });
     signal.throwIfAborted();
-    return { directory: store.finishRender(sessionId, compositionId, staging), files };
+    const checkpoint = store.checkpointRender(sessionId, compositionId, owner, staging);
+    return { directory: store.finishRender(sessionId, compositionId, checkpoint, owner), files };
   } finally {
+    clearInterval(heartbeat);
+    store.releaseRender(sessionId, owner);
     signal.removeEventListener('abort', cancel);
-    await rm(workspace, { recursive: true, force: true });
+    if (workspace) await rm(workspace, { recursive: true, force: true });
   }
 }
