@@ -21,6 +21,14 @@ The local renderer exports MP4 videos of up to two minutes, with optional import
 
 The 29-second demo shows scrolling, liking, publishing and messaging with a visible cursor, paced typing, camera moves and original audio. The [Loopline fixture](examples/loopline/README.md) includes its capture profile. [Demo history](docs/demo-history.md) records the changes and validation behind each published demo.
 
+## Backend demo
+
+[Watch the unified order desk demo](docs/demos/2026-12-25-order-desk-unified-cursor-demo.mp4)
+
+[![Unified order desk demo poster](docs/demos/2026-12-25-order-desk-unified-cursor-demo.jpg)](docs/demos/2026-12-25-order-desk-unified-cursor-demo.mp4)
+
+The 24-second film follows one recorded app action through its actual API response, matching Kafka event and worker log, then returns to the recorded fulfillment result. One cursor moves through the app and guided backend inspections in the app's light theme. See the [Order desk example](examples/order-desk/README.md) and [demo history](docs/demo-history.md).
+
 ## Install and connect a harness
 
 Requirements: Node.js 24 or later. Browser capture also needs Chrome or Playwright Chromium, `ffmpeg` with the `libvpx-vp9` encoder, and `ffprobe` available on `PATH`. Docker capture needs access to the local Docker socket.
@@ -89,6 +97,18 @@ Browser capture records a visible cursor with eased movement, click feedback, pr
 For audio, generate an original soundtrack or effects through Sound, or use files supplied by the user. Import a local WAV with `akira_import_audio` during EDITING. Reference its artifact ID in `direction.audio` with a volume, and optionally place `direction.effects` at recorded event times. Audio and captured media are included in the export. The renderer does not generate music.
 
 Call `akira_preview_demo` during `EDITING` to review up to eight rendered frames and timing warnings. The returned candidate frame indexes let the harness inspect additional shots or transition moments. It can submit a revised composition and preview it again before starting the final render. The Codex Director skill includes the creative brief and review loop.
+
+## Backend presentation
+
+Use `direction.style: "system"` to present verified backend behavior with a persistent component map and source-specific work surfaces. HTTP shots show the captured request method/path and response. Kafka shots show the matching record, partition and offset. Docker shots show observed container state, filtered structured logs and recorded lifecycle events. Terminal shots show the captured output and exit code.
+
+Use `direction.system.services` to group configured actions under source-derived labels. Each entry has `id`, `label` and `actions`. Actions of different source types cannot be assigned to one service. The optional system palette supplies `background`, `surface`, `foreground`, `muted`, `api`, `kafka`, `docker` and `terminal` colors.
+
+Direct attention with `focusArtifactId`, `title` and `subtitle` on `layout: "system"` shots. Separate Docker state, log and lifecycle shots when each deserves attention. A product composition may include system shots alongside recorded browser shots.
+
+The composition preserves protocol metadata, source timestamps and capture observation times. Events come from verified captures. Cross-component links require a passed shared-identifier check and matching captured identifiers. The video labels its timing as editorial replay. Correlation markers do not measure packet transit or establish causation, and state snapshots do not imply lifecycle transitions. Preview candidates include event and correlation boundaries, and result captions wait for their corresponding replay event.
+
+For expressive layouts, add a shot `stage` containing browser footage, persistent evidence surfaces, captured fields, service nodes, connectors, text and shapes. Entities support editable geometry, stacking and transform keyframes. Stable IDs morph between shots, and camera keyframes change the framing. The map can be compact, full or hidden. Field values stay bound to captured evidence, with verified identifier correlations required for source changes. One presentation cursor can continue from recorded browser movement into guided inspection points. See the [backend editing guide](docs/backend-editing.md), [Order desk example](examples/order-desk/README.md) and [distributed example](examples/distributed-orders/expressive-edit.mjs).
 
 ## Try the order example
 

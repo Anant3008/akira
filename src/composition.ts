@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import { cursorSampleSchema } from './browser-network.js';
+import { shotCursorSchema, validateCursorTracks } from './presentation-cursor.js';
+import { backendStageSchema, validateBackendStages } from './backend-scene.js';
+import { backendTimelineSchema, buildBackendTimeline, backendCaptionFrame } from './backend-timeline.js';
 import { cameraKeyframeSchema, directionSchema, layerSchema, validateKeyframeTimes, type DemoDirection } from './direction.js';
 import { maxBrowserFrames, maxBrowserVideoMs } from './media.js';
 import { explorationSchema, type Exploration } from './exploration.js';
@@ -23,16 +27,20 @@ const panelSchema = z.object({
   recordingMs: z.number().int().min(1).max(maxBrowserVideoMs).optional(),
   stepTimes: z.array(z.object({ kind: z.enum(['click', 'fill', 'scroll']), startMs: z.number().nonnegative().optional(), actionMs: z.number().nonnegative(), readyMs: z.number().nonnegative(), x: z.number().min(0).max(1).optional(), y: z.number().min(0).max(1).optional() })).optional(),
   resultObservedMs: z.number().int().nonnegative().max(maxBrowserVideoMs).optional(),
+  cursorMode: z.enum(['recorded','presentation']).optional(), cursorPath:z.array(cursorSampleSchema).max(4096).optional(), viewport:z.object({width:z.number().positive(),height:z.number().positive()}).optional(),
+  observation: backendTimelineSchema.shape.observations.element.shape.data.optional(),
 });
 const shotInputSchema = z.strictObject({
   durationSeconds: z.number().int().min(1).max(120),
   checkIndexes: z.array(z.number().int().min(0).max(7)).min(1).max(8),
   captionCheckIndex: z.number().int().min(0).max(7).optional(),
   focusArtifactId: z.uuid().optional(),
-  layout: z.enum(['evidence', 'spotlight', 'product']).optional(),
+  layout: z.enum(['evidence', 'spotlight', 'product', 'system']).optional(),
   title: z.string().min(1).max(100).optional(),
   subtitle: z.string().max(180).optional(),
   mediaStartSeconds: z.number().min(0).max(60).default(0),
+  stage: backendStageSchema.optional(),
+  cursor: shotCursorSchema.optional(), browserPhase:z.enum(['complete','action','result']).default('complete'),
   camera: z.array(cameraKeyframeSchema).min(1).max(32).optional(),
   layers: z.array(layerSchema).max(24).optional(),
   motion: z.enum(['cut', 'fade', 'slide', 'zoom', 'wipe']).default('fade'),
@@ -58,6 +66,7 @@ const sceneSchema = z.object({
 
 export const compositionSchema = z.object({
   direction: directionSchema.optional(),
+  backend: backendTimelineSchema.optional(),
   title: z.string(), outcome: reportSchema.shape.outcome, totalScenes: z.number().int().positive(),
   storyboardId: z.uuid(), verificationId: z.uuid(),
   explorationId: z.uuid().optional(),
@@ -81,14 +90,19 @@ function observationCaption(row: z.infer<typeof rowSchema>, panels: z.infer<type
   const name = action.replaceAll('-', ' ');
   const panel = panels.find((item) => row.artifactIds.includes(item.id));
   if (field === 'HTTP status') {
-    if (row.value === '202') return 'The API accepted the request for processing (HTTP 202).';
+    if (row.value === '202') return 'Request accepted for processing (HTTP 202).';
     if (row.value === '200') return 'The API returned a successful response (HTTP 200).';
     return `The ${name} request returned HTTP ${row.value}.`;
   }
   if (field === 'Exit code') return `The ${name} command returned exit code ${row.value}.`;
   if (panel?.source === 'browser') return row.value.replace(/[.!?]+$/, '') + (/[!?]$/.test(row.value) ? row.value.at(-1) : '.');
-  if (panel?.source === 'kafka') return `The Kafka message contains ${field}: ${row.value}.`;
-  if (panel?.source === 'docker' && panel.detail.startsWith('Logs')) return `The container log reports ${field}: ${row.value}.`;
+  if (panel?.source === 'kafka') return field === 'event' ? `${row.value} recorded in Kafka.` : `Kafka recorded ${field} as ${row.value}.`;
+  if (panel?.source === 'docker') {
+    if (panel.observation?.kind === 'docker_events' && field === 'lastAction') return `Docker recorded ${row.value}.`;
+    if (panel.detail.startsWith('Logs')) return `Worker reported ${row.value}.`;
+    if (field === 'running') return row.value === 'true' ? 'The container is running.' : 'The container is not running.';
+    return `Container ${field} is ${row.value}.`;
+  }
   return `The ${name} capture reports ${field}: ${row.value}.`;
 }
 
@@ -99,8 +113,8 @@ function planShots(sceneId: string, seconds: number, rows: z.infer<typeof rowSch
     rows.length > 1 && seconds >= rows.length * 3;
   const defaults: z.infer<typeof shotInputSchema>[] = canSplit ? indexes.map((index) => ({
     durationSeconds: Math.floor(seconds / rows.length) + (index === 0 ? seconds % rows.length : 0),
-    checkIndexes: [index], motion: index === 0 ? 'fade' : 'slide', mediaStartSeconds: 0,
-  })) : [{ durationSeconds: seconds, checkIndexes: indexes, motion: 'fade', mediaStartSeconds: 0 }];
+    checkIndexes: [index], motion: index === 0 ? 'fade' : 'slide', mediaStartSeconds: 0, browserPhase: 'complete',
+  })) : [{ durationSeconds: seconds, checkIndexes: indexes, motion: 'fade', mediaStartSeconds: 0, browserPhase: 'complete' }];
   const shots = requested ?? defaults;
   if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== seconds ||
       indexes.some((index) => !shots.some((shot) => shot.checkIndexes.includes(index)))) {
@@ -118,7 +132,7 @@ function planShots(sceneId: string, seconds: number, rows: z.infer<typeof rowSch
     const canSpotlight = artifactIds.length === 1 && !panels.some((panel) =>
       artifactIds.includes(panel.id) && panel.source === 'browser');
     if (shot.layout === 'spotlight' && !canSpotlight) throw new Error(`Spotlight requires one non-browser artifact in scene ${sceneId}.`);
-    const layout = shot.layout ?? (canSpotlight ? 'spotlight' : 'evidence');
+    const layout = shot.stage ? 'system' : shot.layout ?? (canSpotlight ? 'spotlight' : 'evidence');
     validateKeyframeTimes(shot.camera, shot.durationSeconds);
     for (const layer of shot.layers ?? []) {
       validateKeyframeTimes(layer.keyframes, shot.durationSeconds);
@@ -132,7 +146,7 @@ function planShots(sceneId: string, seconds: number, rows: z.infer<typeof rowSch
     }
     for (const panel of panels.filter(panel => panel.source === 'browser' && artifactIds.includes(panel.id))) {
       if (panel.recordingMs && shot.mediaStartSeconds * 1000 >= panel.recordingMs) throw new Error('Media trim begins after the recording ends.');
-      if (shot.mediaStartSeconds * 1000 > (panel.stepTimes?.[0]?.startMs ?? panel.stepTimes?.[0]?.actionMs ?? panel.resultObservedMs ?? panel.recordingMs ?? 0)) throw new Error('Media trim must preserve the action before its result.');
+      if (shot.browserPhase!=='result' && shot.mediaStartSeconds * 1000 > (panel.stepTimes?.[0]?.startMs ?? panel.stepTimes?.[0]?.actionMs ?? panel.resultObservedMs ?? panel.recordingMs ?? 0)) throw new Error('Media trim must preserve the action before its result.');
     }
     if (layout === 'product' && !panels.some(panel => panel.source === 'browser' && artifactIds.includes(panel.id))) {
       throw new Error('Product layout requires recorded browser evidence.');
@@ -145,7 +159,7 @@ function planShots(sceneId: string, seconds: number, rows: z.infer<typeof rowSch
 function evidencePanel({ id, data }: CaptureArtifact): z.infer<typeof panelSchema> | null {
   const capture = z.object({ kind: z.string(), action: z.string(), path: z.string().optional(),
     request: z.object({ method: z.string(), path: z.string() }).optional(), status: z.number().optional(),
-    exitCode: z.number().optional(), frameCount: panelSchema.shape.frameCount.default(0), recordingMs: panelSchema.shape.recordingMs, stepTimes: panelSchema.shape.stepTimes, resultObservedMs: panelSchema.shape.resultObservedMs,
+    exitCode: z.number().optional(), frameCount: panelSchema.shape.frameCount.default(0), recordingMs: panelSchema.shape.recordingMs, cursorMode: panelSchema.shape.cursorMode, cursorPath:panelSchema.shape.cursorPath, viewport:panelSchema.shape.viewport, stepTimes: panelSchema.shape.stepTimes, resultObservedMs: panelSchema.shape.resultObservedMs,
     container: z.string().optional(), stream: z.string().nullish(), topic: z.string().optional(),
     partition: z.number().nullish(), offset: z.string().nullish(),
     events: z.array(z.object({ action: z.string(), timestampSeconds: z.number() })).optional(),
@@ -153,10 +167,11 @@ function evidencePanel({ id, data }: CaptureArtifact): z.infer<typeof panelSchem
     fields: z.record(z.string(), primitive.nullable()).nullish(),
   }).parse(data);
   const json = (value: unknown) => value == null ? '' : JSON.stringify(value, null, 2);
-  const panel = { id, title: capture.action, detail: '', body: '', frameCount: 0 };
+  const observation = data.kind === 'browser' ? undefined : backendTimelineSchema.shape.observations.element.shape.data.parse(data);
+  const panel = { id, title: capture.action, detail: '', body: '', frameCount: 0, observation };
   switch (capture.kind) {
     case 'browser': return { ...panel, source: 'browser', title: capture.path ?? capture.action,
-      detail: 'Playwright capture', body: json(capture.fields), frameCount: capture.frameCount, recordingMs: capture.recordingMs, resultObservedMs: capture.resultObservedMs, stepTimes: capture.stepTimes };
+      detail: 'Playwright capture', body: json(capture.fields), frameCount: capture.frameCount, recordingMs: capture.recordingMs, resultObservedMs: capture.resultObservedMs, stepTimes: capture.stepTimes, cursorMode:capture.cursorMode,cursorPath:capture.cursorPath,viewport:capture.viewport };
     case 'http': return { ...panel, source: 'http',
       title: capture.request ? `${capture.request.method} ${capture.request.path}` : capture.action,
       detail: capture.status === undefined ? '' : `HTTP ${capture.status}`, body: json(capture.body) };
@@ -221,12 +236,14 @@ export function composeDemo(storyboardId: string, verificationId: string, plan: 
     });
     const recordedSeconds = Math.max(0, ...panels.filter(panel => panel.source === 'browser').map(panel => (panel.recordingMs ?? 0) / 1000));
     const requestedShots = edits.get(scene.id);
-    const seconds = direction?.style === 'product' && direction.fitRecordedDuration && recordedSeconds
+    const seconds = direction && ['product','system'].includes(direction.style) && direction.fitRecordedDuration && recordedSeconds
       ? requestedShots ? requestedShots.reduce((total, shot) => total + shot.durationSeconds, 0)
         : Math.min(scene.durationSeconds, Math.ceil(recordedSeconds + 0.4)) : scene.durationSeconds;
     if (seconds > scene.durationSeconds) throw new Error('Directed shots exceed the planned scene budget.');
     const durationInFrames = seconds * fps;
-    const shots = planShots(scene.id, seconds, rows, panels, edits.get(scene.id));
+    const systemDefault = direction?.style === 'system' && panels.some(panel => panel.source !== 'browser')
+      ? [{ durationSeconds: seconds, checkIndexes: rows.map((_, index) => index), motion: 'fade' as const, mediaStartSeconds: 0, browserPhase: 'complete' as const, layout: 'system' as const }] : undefined;
+    const shots = planShots(scene.id, seconds, rows, panels, edits.get(scene.id) ?? systemDefault);
     scenes.push({ id: scene.id, heading: scene.title, startFrame, durationInFrames, rows, panels, shots });
     startFrame += durationInFrames;
   }
@@ -242,9 +259,21 @@ export function composeDemo(storyboardId: string, verificationId: string, plan: 
   if (!scenes.length || totalFrames > fps * maxDurationSeconds) {
     throw new Error('A local export requires verified scenes totaling between 1 and 120 seconds.');
   }
-  return compositionSchema.parse({ direction, title: storyboard.title, outcome: report.outcome, explorationId: storyboard.explorationId, overview,
+  const composition = compositionSchema.parse({ direction, title: storyboard.title, outcome: report.outcome, explorationId: storyboard.explorationId, overview,
     opening, closing, totalScenes: storyboard.scenes.length, storyboardId, verificationId, fps, width: 1280, height: 720,
     durationInFrames: totalFrames, scenes });
+  if (direction?.style === 'system' || scenes.some(scene => scene.shots?.some(shot => shot.layout === 'system' || shot.stage))) {
+    let system = direction?.system;
+    if(system?.appearance==='inherit' && direction) {
+      const hex=(v:string)=>(v.length===4||v.length===5)?'#'+[...v.slice(1,4)].map(c=>c+c).join(''):v.slice(0,7);
+      system={...system,palette:{background:hex(direction.theme.background),surface:hex(direction.theme.surface),foreground:hex(direction.theme.foreground),muted:hex(direction.theme.muted),api:hex(direction.theme.accent),kafka:hex(direction.theme.accent),docker:hex(direction.theme.accent),terminal:hex(direction.theme.muted)}};
+    }
+    composition.backend = buildBackendTimeline(composition, storyboard, captures, system);
+  }
+  validateBackendStages(composition);
+  validateCursorTracks(composition);
+  validateBrowserPhases(composition);
+  return composition;
 }
 
 function timestamp(frame: number, fps: number): string {
@@ -273,7 +302,8 @@ export function captions(composition: DemoComposition): string {
       caption: scene.rows.map(({ label, value }) => `${label}: ${value}`).join('\n') }];
     return shots.flatMap((shot) => {
       const start = timestamp(frame, composition.fps);
-      const delay = 'artifactIds' in shot ? browserShotDelay(scene, shot, composition.fps) : 0;
+      const delay = 'artifactIds' in shot ? Math.min(shot.durationInFrames, Math.max(browserShotDelay(scene, shot, composition.fps),
+        composition.backend && (composition.direction?.style === 'system' || shot.layout === 'system') ? backendCaptionFrame(composition.backend, scene, shot) - frame : 0)) : 0;
       const delayedStart = timestamp(frame + delay, composition.fps);
       frame += shot.durationInFrames;
       const end = timestamp(frame, composition.fps);
@@ -281,10 +311,29 @@ export function captions(composition: DemoComposition): string {
       const firstPartial = cue === 1 && composition.outcome === 'partial';
       if (firstPartial && !delay) lines.unshift(partialLabel);
       if (!delay) return [[`${cue++}`, `${start} --> ${end}`, ...lines].join('\n')];
-      const playback = [`${cue++}`, `${start} --> ${delayedStart}`, ...(firstPartial ? [partialLabel] : []), composition.direction?.style === 'product' ? ('subtitle' in shot && shot.subtitle || scene.heading) : 'Recorded browser interaction.'].join('\n');
+      const playback = [`${cue++}`, `${start} --> ${delayedStart}`, ...(firstPartial ? [partialLabel] : []), composition.direction?.style === 'product' || composition.direction?.style === 'system' ? ('subtitle' in shot && shot.subtitle || scene.heading) : 'Recorded browser interaction.'].join('\n');
       return delay < shot.durationInFrames ? [playback, [`${cue++}`, `${delayedStart} --> ${end}`, ...lines].join('\n')] : [playback];
     });
   });
   const closing = composition.closing ? [`${cue}`, `${timestamp(composition.durationInFrames - composition.closing.durationInFrames, composition.fps)} --> ${timestamp(composition.durationInFrames, composition.fps)}`, ...(composition.direction?.closingTitle ? [composition.direction.closingTitle] : []), composition.closing.caption].join('\n') : null;
   return [opening, introduction, ...scenes, closing].filter(Boolean).join('\n\n') + '\n';
+}
+
+function validateBrowserPhases(composition:DemoComposition) {
+  const shots=composition.scenes.flatMap(scene=>{let start=scene.startFrame;return (scene.shots??[]).map(shot=>{const item={scene,shot,start};start+=shot.durationInFrames;return item;});});
+  for(const current of shots) {
+    if(current.shot.browserPhase==='complete') continue;
+    const panels=current.scene.panels?.filter(p=>p.source==='browser'&&current.shot.artifactIds.includes(p.id))??[];
+    if(!panels.length) throw new Error('Browser phases require recorded browser evidence.');
+    for(const panel of panels) {
+      const action=shots.find(s=>s.start<current.start&&s.shot.browserPhase==='action'&&s.shot.artifactIds.includes(panel.id));
+      const result=shots.find(s=>s.start>current.start&&s.shot.browserPhase==='result'&&s.shot.artifactIds.includes(panel.id));
+      if(current.shot.browserPhase==='action') {
+        if(!result || current.shot.durationSeconds*1000 < (panel.stepTimes?.[0]?.actionMs??0)) throw new Error('An action cutaway must show the triggering action and have a later result.');
+      } else {
+        if(!action || current.shot.mediaStartSeconds > (action.shot.mediaStartSeconds??0)+action.shot.durationSeconds+1/composition.fps ||
+          (current.shot.mediaStartSeconds+current.shot.durationSeconds)*1000 < (panel.resultObservedMs??panel.recordingMs??0)) throw new Error('A result return must continue an earlier action and show its recorded result.');
+      }
+    }
+  }
 }

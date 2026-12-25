@@ -12,6 +12,36 @@ const browserTestTimeoutMs = 15_000;
 const execute = promisify(execFile);
 const minimumRecordedFrames = 12;
 
+test.skipIf(!process.env.AKIRA_CHROME_PATH)('captures an approved browser POST once with filtered evidence and cursor telemetry',
+  { timeout: browserTestTimeoutMs }, async () => {
+    let posts = 0, forbidden = 0;
+    const server = createServer((request, response) => {
+      if (request.method === 'POST') {
+        if (request.url !== '/orders/demo') forbidden++;
+        else posts++;
+        return response.writeHead(202, { 'content-type': 'application/json' }).end(JSON.stringify({ orderId: 'demo', secret: 'private' }));
+      }
+      response.writeHead(200, { 'content-type': 'text/html' }).end(`<main id="screen" style="width:900px;height:400px">
+        <button id="create" onclick="Promise.all([fetch('/forbidden',{method:'POST'}).catch(()=>{}),fetch('/orders/demo',{method:'POST'}).then(r=>r.json()).then(o=>document.querySelector('#result').textContent=o.orderId)])">Create</button><p id="result"></p></main>`);
+    });
+    try {
+      server.listen(0, '127.0.0.1'); await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected local server.');
+      const captured = await captureBrowser({ url: new URL(`http://127.0.0.1:${address.port}`), region: '#screen', mask: [],
+        fields: { orderId: '#result' }, cursor: 'presentation', identityFields: ['orderId'],
+        requests: [{ action: 'submit', method: 'POST', path: '/orders/demo' }], steps: [{ click: '#create' }],
+      }, text => { const value = JSON.parse(text); return { orderId: value.orderId }; }, AbortSignal.timeout(browserTestTimeoutMs));
+      expect(posts).toBe(1); expect(forbidden).toBe(0);
+      expect(captured.httpExchanges).toHaveLength(1);
+      expect(captured.httpExchanges[0]).toMatchObject({ action: 'submit', method: 'POST', status: 202, body: { orderId: 'demo' }, identifiers: { orderId: 'demo' } });
+      expect(JSON.stringify(captured.httpExchanges)).not.toContain('private');
+      expect(captured.cursorMode).toBe('presentation');
+      expect(captured.cursorPath.some(p => p.action === 'click')).toBe(true);
+      expect(captured.cursorPath.every((p, i, points) => i === 0 || p.timeMs >= points[i-1].timeMs)).toBe(true);
+    } finally { server.close(); }
+  });
+
 test.skipIf(!process.env.AKIRA_CHROME_PATH)('records moving browser video and blocks requests to a different origin',
   { timeout: browserTestTimeoutMs }, async () => {
     let otherOriginRequests = 0;

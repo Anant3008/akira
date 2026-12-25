@@ -4,12 +4,12 @@ import { randomUUID } from 'node:crypto';
 
 export type CaptureBounds = { x: number; y: number; width: number; height: number };
 
-// The pointer is part of the recording, so camera moves and media trims preserve it.
-export async function createBrowserPerformer(page: Page, bounds: CaptureBounds, signal: AbortSignal) {
+// Bake the pointer into the recording or emit telemetry for the shared presentation cursor.
+export async function createBrowserPerformer(page: Page, bounds: CaptureBounds, signal: AbortSignal, options: { visible?: boolean; onCursor?: (point:{x:number;y:number;action:'move'|'click'})=>void } = {}) {
   const id = `akira-pointer-${randomUUID()}`;
   let position = { x: bounds.x + bounds.width * 0.76, y: bounds.y + bounds.height * 0.72 };
   const pause = (ms: number) => setTimeout(ms, undefined, { signal });
-  await page.evaluate(({ id, position }) => {
+  if (options.visible !== false) await page.evaluate(({ id, position }) => {
     const pointer = document.createElement('div');
     pointer.id = id;
     pointer.setAttribute('aria-hidden', 'true');
@@ -31,6 +31,7 @@ export async function createBrowserPerformer(page: Page, bounds: CaptureBounds, 
       const arc = Math.sin(Math.PI * eased) * bend;
       position = { x: start.x + (target.x - start.x) * eased, y: start.y + (target.y - start.y) * eased - arc };
       await page.mouse.move(position.x, position.y);
+      options.onCursor?.({x:(position.x-bounds.x)/bounds.width,y:(position.y-bounds.y)/bounds.height,action:'move'});
       await page.evaluate(({ id, position }) => {
         const pointer = document.getElementById(id);
         if (pointer) pointer.style.transform = `translate(${position.x}px,${position.y}px)`;
@@ -58,11 +59,13 @@ export async function createBrowserPerformer(page: Page, bounds: CaptureBounds, 
       const pointer = document.getElementById(id);
       pointer?.animate([{ scale: '1' }, { scale: '0.85' }, { scale: '1' }], { duration: 230 });
     }, id);
+    options.onCursor?.({x:(position.x-bounds.x)/bounds.width,y:(position.y-bounds.y)/bounds.height,action:'click'});
     await locator.click({ position: clickPosition, delay: 70 });
   };
 
   return {
     approach, press, pause,
+    position: () => ({x:(position.x-bounds.x)/bounds.width,y:(position.y-bounds.y)/bounds.height}),
     async type(locator: Locator, text: string, clickPosition: { x: number; y: number }) {
       await press(locator, clickPosition);
       await locator.press('ControlOrMeta+A');

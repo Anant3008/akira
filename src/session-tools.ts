@@ -1,3 +1,4 @@
+import { browserExchangeSchema } from './browser-network.js';
 import { directionSchema } from './direction.js';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -155,6 +156,21 @@ export function registerSessionTools(server: McpServer) {
     return result({ artifactId, outcome });
   });
 
+  server.registerTool('akira_extract_browser_http', {
+    description: 'Save an actual approved HTTP exchange recorded during a browser action as HTTP evidence. This does not repeat the request. Select its zero-based exchange index from the browser capture artifact.',
+    inputSchema: sessionRef.extend({ browserArtifactId: idSchema, exchangeIndex:z.number().int().min(0).max(31) }), outputSchema: artifactRef,
+  }, ({sessionId,browserArtifactId,exchangeIndex}) => {
+    const session=sessions().get(sessionId), original=sessions().readArtifact(sessionId,browserArtifactId);
+    if(session.phase!=='RECORDING' || original.source!=='capture' || original.data.kind!=='browser' || original.data.storyboardId!==session.storyboardId) throw new Error('Use a browser capture from the current recording storyboard.');
+    const exchanges=z.array(browserExchangeSchema).parse(original.data.httpExchanges);
+    const exchange=exchanges[exchangeIndex];
+    if(!exchange) throw new Error('Browser exchange index is outside the capture.');
+    const start=Date.parse(z.string().parse(original.data.recordingStartedAt));
+    const data={kind:'http',action:exchange.action,request:{method:exchange.method,path:exchange.path},status:exchange.status,body:exchange.body,identifiers:exchange.identifiers,
+      startedAt:new Date(start+exchange.startedMs).toISOString(),durationMs:exchange.completedMs-exchange.startedMs,storyboardId:session.storyboardId,fromBrowser:{artifactId:browserArtifactId,exchangeIndex}};
+    return result({artifactId:sessions().saveArtifact(sessionId,exchange.action,data,{phase:'RECORDING',source:'capture',recordingAttempt:session.recordingAttempt})});
+  });
+
   server.registerTool('akira_import_audio', {
     description: 'Import a local WAV soundtrack or effect into an EDITING session. Supply a file generated through Sound or provided by the user.',
     inputSchema: sessionRef.extend({ path: z.string().min(1).max(2000), label: z.string().min(1).max(100).default('Soundtrack') }),
@@ -165,7 +181,7 @@ export function registerSessionTools(server: McpServer) {
   });
 
   server.registerTool('akira_compose_demo', {
-    description: 'Build a timeline from verified scenes in EDITING. Optionally direct shots by scene ID, zero-based verified check indexes, focus artifact ID, layout, motion, and duration. Cover all checks and fill each edited scene duration. Optional story adds opening context and a closing verified check within the project duration budget. Captions are derived from verified observations. Use direction for product theme and optional architecture. Product shots support titles, mediaStartSeconds, camera keyframes (timeSeconds, normalized x/y, zoom), and layered text, shapes and verified media with animated placement. Editorial text must describe source-supported behavior.',
+    description: 'Build a timeline from verified scenes in EDITING. Optionally direct shots by scene ID, zero-based verified check indexes, focus artifact ID, layout, motion, and duration. Cover all checks and fill each edited scene duration. Optional story adds opening context and a closing verified check within the project duration budget. Captions are derived from verified observations. Use direction for product theme and optional architecture. Product shots support titles, mediaStartSeconds, camera keyframes (timeSeconds, normalized x/y, zoom), and layered text, shapes and verified media with animated placement. Editorial text must describe source-supported behavior. For backend demos use direction.style=system with optional system.services (id, label, actions) and palette. System mode builds protocol-specific views and an editorial event timeline from verified captures, with correlation links only from shared-identifier checks. Use focusArtifactId to select a source surface and layout=system for backend shots in mixed demos. For expressive editing, stage.entities defines persistent surfaces, captured fields, services, verified connectors, text and shapes with IDs, normalized x/y/width/height, stacking and transform keyframes. Stable IDs interpolate across shots. Field bindings use artifactId and a path array into public data. Source changes require verified correlation and persistent fields retain their value. Backend stages honor shot.camera and shot.layers. stage.map controls map visibility and stage.transitionSeconds controls morph duration. Set system.appearance=inherit to share the product theme. Browser entities support recorded media and already-shown frozenAtMs context frames. Paired browserPhase=action/result shots can interrupt and resume one recording using mediaStartSeconds. Enable direction.cursor and shot.cursor mode=recorded for presentation-mode browser telemetry, or mode=guided with timed entity targets and click actions. Entity revealOnClick requires a matching guided click and opens captured evidence without executing an operation.',
     inputSchema: sessionRef.extend({ editPlan: editPlanSchema.optional(), story: storySchema.optional(), direction: directionSchema.optional() }),
     outputSchema: artifactRef,
   }, ({ sessionId, editPlan, story, direction }) => {
@@ -213,7 +229,7 @@ export function registerSessionTools(server: McpServer) {
   server.registerTool('akira_list_capture_actions', {
     description: 'List the demo capture actions configured by the local operator.',
     inputSchema: z.strictObject({}),
-    outputSchema: z.object({ actions: z.array(z.object({ name: actionNameSchema, kind: captureKindSchema })) }),
+    outputSchema: z.object({ actions: z.array(z.object({ name: actionNameSchema, kind: captureKindSchema, viaBrowser:actionNameSchema.optional() })) }),
     annotations: readOnly,
   }, () => result({ actions: profile().list() }));
 

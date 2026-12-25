@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import { browserRequestSchema } from './browser-network.js';
 import { captureDocker } from './docker-capture.js';
 import { observeKafka } from './kafka-capture.js';
 
@@ -42,6 +43,8 @@ const actionSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('browser'), url: loopbackUrl, region: selector,
     mask: z.array(selector).max(16).default([]), fields: z.record(z.string().max(80), selector),
     steps: z.array(browserStep).max(32).default([]),
+    requests: z.array(browserRequestSchema).max(16).default([]),
+    cursor: z.enum(['recorded','presentation']).default('recorded'),
     ...filteredFields }),
   z.strictObject({
     kind: z.literal('terminal'),
@@ -179,7 +182,15 @@ export function loadCaptureProfile(path: string | undefined) {
   const cwd = path ? dirname(resolve(path)) : process.cwd();
 
   return {
-    list: () => Array.from(actions, ([name, action]) => ({ name, kind: action.kind })),
+    list: () => {
+      const list: {name:string;kind:Action['kind'];viaBrowser?:string}[]=Array.from(actions,([name,action])=>({name,kind:action.kind}));
+      for(const [name,action] of actions) if(action.kind==='browser') for(const request of action.requests) {
+        const existing=list.find(item=>item.name===request.action&&item.kind==='http');
+        if(existing) existing.viaBrowser=name;
+        else list.push({name:request.action,kind:'http',viaBrowser:name});
+      }
+      return list;
+    },
     async run(name: string, kind: Action['kind'], deadlineAt: number, requestSignal: AbortSignal) {
       const action = actions.get(name);
       if (!action || action.kind !== kind) throw new Error('No configured capture action matches this name and kind.');

@@ -1,3 +1,4 @@
+import { backendCaptionFrame } from './backend-timeline.js';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -61,21 +62,28 @@ export async function previewDemo(store: SessionStore, sessionId: string, compos
     for (const shot of scene.shots ?? [{ durationInFrames: scene.durationInFrames }]) {
       candidates.add(start + Math.floor(shot.durationInFrames / 2));
       if ('artifactIds' in shot) {
+        if(shot.cursor?.mode==='guided') for(const key of shot.cursor.keyframes) candidates.add(start+Math.min(shot.durationInFrames-1,Math.round(key.timeSeconds*composition.fps)));
+        if (shot.stage) {
+          const seconds = [0, shot.stage.transitionSeconds / 2, shot.stage.transitionSeconds,
+            ...shot.stage.entities.flatMap(entity => entity.keyframes?.map(key => key.timeSeconds) ?? []),
+            ...(shot.camera?.map(key => key.timeSeconds) ?? [])];
+          for (const time of seconds) candidates.add(start + Math.min(shot.durationInFrames - 1, Math.max(0, Math.round(time * composition.fps))));
+        }
         if (shot.motion !== 'cut') candidates.add(start + Math.min(shot.durationInFrames - 1, Math.round(composition.fps * 0.18)));
         for (const panel of (scene.panels ?? []).filter(panel => panel.source === 'browser' && shot.artifactIds.includes(panel.id))) {
           if (panel.recordingMs) {
             const playbackFrames = Math.max(0, panel.recordingMs / 1000 - (shot.mediaStartSeconds ?? 0)) * composition.fps;
             if (shot.durationInFrames - playbackFrames > composition.fps * 1.5) warnings.push(`${scene.id}: browser recording freezes for more than 1.5 seconds. Shorten this shot.`);
-            if (shot.durationInFrames < (panel.resultObservedMs ?? panel.recordingMs) * composition.fps / 1000 - (shot.mediaStartSeconds ?? 0) * composition.fps) warnings.push(`${scene.id}: the shot ends before its verified browser result.`);
+            if (shot.browserPhase!=='action' && shot.durationInFrames < (panel.resultObservedMs ?? panel.recordingMs) * composition.fps / 1000 - (shot.mediaStartSeconds ?? 0) * composition.fps) warnings.push(`${scene.id}: the shot ends before its verified browser result.`);
           }
         }
-        const delay = browserShotDelay(scene, shot, composition.fps);
-        if (delay) {
+        const delay = Math.min(shot.durationInFrames, Math.max(browserShotDelay(scene, shot, composition.fps), composition.backend && (composition.direction?.style === 'system' || shot.layout === 'system') ? backendCaptionFrame(composition.backend, scene, shot) - start : 0));
+        if (delay && shot.browserPhase!=='action') {
           candidates.add(start + Math.floor(delay / 2));
           candidates.add(start + Math.min(shot.durationInFrames - 1, delay + composition.fps));
           if (shot.durationInFrames - delay < composition.fps) warnings.push(`${scene.id}: less than one second remains for the browser result caption.`);
         }
-        if ((shot.durationInFrames - delay) / composition.fps < Math.max(1, shot.caption.split(/\s+/).length * 0.3)) {
+        if (shot.browserPhase!=='action' && (shot.durationInFrames - delay) / composition.fps < Math.max(1, shot.caption.split(/\s+/).length * 0.3)) {
           warnings.push(`${scene.id}: caption may be too short to read.`);
         }
       }
@@ -83,6 +91,13 @@ export async function previewDemo(store: SessionStore, sessionId: string, compos
     }
   }
   if (composition.closing) candidates.add(composition.durationInFrames - Math.ceil(composition.closing.durationInFrames / 2));
+  for (const event of composition.backend?.events ?? []) {
+    for (const delta of [-1, 1, Math.round(composition.fps * .6)]) {
+      const frame = event.frame + delta;
+      if (frame >= 0 && frame < composition.durationInFrames) candidates.add(frame);
+    }
+  }
+  for (const link of composition.backend?.links ?? []) candidates.add(Math.min(composition.durationInFrames - 1, link.frame + Math.round(composition.fps * .4)));
   const candidateFrames = [...candidates].sort((a, b) => a - b);
   const frames = requested ?? (candidateFrames.length <= 8 ? candidateFrames : Array.from({ length: 8 }, (_, i) => candidateFrames[Math.round(i * (candidateFrames.length - 1) / 7)]));
   if (!frames.length || frames.some((frame) => !Number.isInteger(frame) || frame < 0 || frame >= composition.durationInFrames)) throw new Error('Preview frames must be within the composition.');

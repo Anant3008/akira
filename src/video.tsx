@@ -1,4 +1,6 @@
 import { AbsoluteFill, Audio, Sequence, Composition, Easing, Freeze, Img, interpolate, OffthreadVideo, registerRoot, Series, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
+import { PresentationCursor } from './presentation-cursor-video.js';
+import { SystemStage } from './system-video.js';
 import { ProductBookend, ProductShot } from './product-video.js';
 import type { DemoComposition } from './composition.js';
 import { browserFrameName, browserVideoName } from './media.js';
@@ -125,7 +127,8 @@ function DemoAudio({ composition }: { composition: DemoComposition }) {
       </Sequence>)}</>;
 }
 
-function Demo({ composition }: { composition: DemoComposition }) {
+function DemoContent({ composition }: { composition: DemoComposition }) {
+  if (composition.backend && composition.direction?.style === 'system') return <AbsoluteFill><DemoAudio composition={composition} /><SystemStage composition={composition} />{composition.overview && <Sequence from={composition.opening?.durationInFrames ?? 0} durationInFrames={composition.overview.durationInFrames}><Architecture overview={composition.overview} label="Project overview" /></Sequence>}</AbsoluteFill>;
   if (composition.direction?.style === 'product') {
     const closingStart = composition.durationInFrames - (composition.closing?.durationInFrames ?? 0);
     return <AbsoluteFill style={{ background: composition.direction.theme.background }}>
@@ -138,7 +141,7 @@ function Demo({ composition }: { composition: DemoComposition }) {
           const from = start;
           start += shot.durationInFrames;
           return <Sequence key={`${scene.id}-${index}`} from={from} durationInFrames={Math.min(shot.durationInFrames + 10, composition.durationInFrames - from)}>
-            {shot.layout === 'product' || scene.panels?.some(panel => panel.source === 'browser')
+            {shot.layout === 'system' && composition.backend ? <Sequence from={-from}><SystemStage composition={composition} /></Sequence> : shot.layout === 'product' || scene.panels?.some(panel => panel.source === 'browser')
               ? <ProductShot scene={scene} shot={shot} composition={composition} />
               : <EvidenceScene scene={scene} shot={shot} label="" title={composition.title} />}
           </Sequence>;
@@ -158,12 +161,16 @@ function Demo({ composition }: { composition: DemoComposition }) {
   </Series.Sequence>}{composition.scenes.map((scene) => (
     <Series.Sequence key={scene.id} durationInFrames={scene.durationInFrames}>
       {scene.shots ? <Series>{scene.shots.map((shot, index) => <Series.Sequence key={index} durationInFrames={shot.durationInFrames}>
-        <EvidenceScene scene={scene} shot={shot} label={label} title={composition.title} />
+        {shot.layout === 'system' && composition.backend ? <Sequence from={-(scene.startFrame + scene.shots!.slice(0, index).reduce((sum, prior) => sum + prior.durationInFrames, 0))}><SystemStage composition={composition} /></Sequence> : <EvidenceScene scene={scene} shot={shot} label={label} title={composition.title} />}
       </Series.Sequence>)}</Series> : <EvidenceScene scene={scene} label={label} title={composition.title} />}
     </Series.Sequence>
   ))}{composition.closing && <Series.Sequence durationInFrames={composition.closing.durationInFrames}>
     <StoryCard title={composition.closing.caption} detail={composition.title} label={label} closing />
   </Series.Sequence>}</Series></AbsoluteFill>;
+}
+
+function Demo({composition}:{composition:DemoComposition}) {
+  return <AbsoluteFill><DemoContent composition={composition} /><PresentationCursor composition={composition} /></AbsoluteFill>;
 }
 
 function StoryCard({ title, detail, label, closing }: { title: string; detail?: string; label: string; closing?: boolean }) {

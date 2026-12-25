@@ -1,0 +1,96 @@
+{
+  "actions": {
+    "create-and-view": {
+      "kind": "browser",
+      "url": "http://127.0.0.1:43142/",
+      "region": "#app",
+      "cursor": "presentation",
+      "requests": [
+        {
+          "action": "submit-order",
+          "method": "POST",
+          "path": "/orders/demo-order-desk"
+        },
+        {
+          "action": "lookup-order",
+          "method": "GET",
+          "path": "/orders/demo-order-desk"
+        }
+      ],
+      "steps": [
+        {
+          "click": "#create",
+          "waitFor": "#accepted"
+        },
+        {
+          "click": "#view",
+          "waitFor": "#complete"
+        }
+      ],
+      "fields": {
+        "orderId": "#order-id",
+        "status": "#status",
+        "fulfillment": "#fulfillment"
+      },
+      "publicFields": {
+        "orderId": [
+          "demo-order-desk"
+        ],
+        "status": [
+          "accepted",
+          "queued",
+          "processed"
+        ],
+        "fulfillment": [
+          "Complete"
+        ]
+      },
+      "identityFields": [
+        "orderId"
+      ]
+    },
+    "observe-event": {
+      "kind": "kafka",
+      "broker": "127.0.0.1:49093",
+      "topic": "akira-order-desk",
+      "match": {
+        "field": "orderId",
+        "equals": "demo-order-desk"
+      },
+      "publicFields": {
+        "orderId": [
+          "demo-order-desk"
+        ],
+        "event": [
+          "OrderCreated"
+        ]
+      },
+      "identityFields": [
+        "orderId"
+      ]
+    },
+    "inspect-worker": {
+      "kind": "docker_inspect",
+      "container": "akira-order-desk-worker-1"
+    },
+    "observe-log": {
+      "kind": "docker_logs",
+      "container": "akira-order-desk-worker-1",
+      "match": {
+        "field": "orderId",
+        "equals": "demo-order-desk"
+      },
+      "publicFields": {
+        "orderId": [
+          "demo-order-desk"
+        ],
+        "status": [
+          "processed"
+        ]
+      },
+      "identityFields": [
+        "orderId"
+      ]
+    }
+  }
+}

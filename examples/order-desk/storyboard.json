@@ -1,0 +1,159 @@
+{
+  "title": "Order desk",
+  "scenes": [
+    {
+      "id": "create",
+      "title": "Create an order.",
+      "durationSeconds": 4,
+      "checks": [
+        {
+          "kind": "browser",
+          "action": "create-and-view",
+          "type": "value",
+          "field": "orderId",
+          "equals": "demo-order-desk"
+        },
+        {
+          "kind": "browser",
+          "action": "create-and-view",
+          "type": "value",
+          "field": "status",
+          "equals": "processed"
+        }
+      ]
+    },
+    {
+      "id": "api",
+      "title": "Behind this action.",
+      "durationSeconds": 4,
+      "checks": [
+        {
+          "kind": "http",
+          "action": "submit-order",
+          "type": "value",
+          "equals": 202
+        },
+        {
+          "type": "shared_identifier",
+          "left": {
+            "kind": "browser",
+            "action": "create-and-view",
+            "field": "orderId"
+          },
+          "right": {
+            "kind": "http",
+            "action": "submit-order",
+            "field": "orderId"
+          }
+        }
+      ]
+    },
+    {
+      "id": "kafka",
+      "title": "Follow the matching event.",
+      "durationSeconds": 5,
+      "checks": [
+        {
+          "kind": "kafka",
+          "action": "observe-event",
+          "type": "value",
+          "field": "event",
+          "equals": "OrderCreated"
+        },
+        {
+          "type": "shared_identifier",
+          "left": {
+            "kind": "http",
+            "action": "submit-order",
+            "field": "orderId"
+          },
+          "right": {
+            "kind": "kafka",
+            "action": "observe-event",
+            "field": "orderId"
+          }
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "title": "Inspect the worker result.",
+      "durationSeconds": 5,
+      "checks": [
+        {
+          "kind": "docker_inspect",
+          "action": "inspect-worker",
+          "type": "value",
+          "field": "running",
+          "equals": true
+        },
+        {
+          "kind": "docker_logs",
+          "action": "observe-log",
+          "type": "value",
+          "field": "status",
+          "equals": "processed"
+        },
+        {
+          "type": "shared_identifier",
+          "left": {
+            "kind": "kafka",
+            "action": "observe-event",
+            "field": "orderId"
+          },
+          "right": {
+            "kind": "docker_logs",
+            "action": "observe-log",
+            "field": "orderId"
+          }
+        }
+      ]
+    },
+    {
+      "id": "return",
+      "title": "Back to the app.",
+      "durationSeconds": 6,
+      "checks": [
+        {
+          "kind": "browser",
+          "action": "create-and-view",
+          "type": "value",
+          "field": "status",
+          "equals": "processed"
+        },
+        {
+          "kind": "http",
+          "action": "lookup-order",
+          "type": "value",
+          "equals": 200
+        },
+        {
+          "type": "shared_identifier",
+          "left": {
+            "kind": "docker_logs",
+            "action": "observe-log",
+            "field": "orderId"
+          },
+          "right": {
+            "kind": "browser",
+            "action": "create-and-view",
+            "field": "orderId"
+          }
+        },
+        {
+          "type": "shared_identifier",
+          "left": {
+            "kind": "http",
+            "action": "lookup-order",
+            "field": "orderId"
+          },
+          "right": {
+            "kind": "browser",
+            "action": "create-and-view",
+            "field": "orderId"
+          }
+        }
+      ]
+    }
+  ]
+}

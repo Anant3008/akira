@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { cursorOptionsSchema } from './presentation-cursor.js';
+import { systemOptionsSchema } from './backend-timeline.js';
 
 const color = z.string().regex(/^#(?:[\da-fA-F]{3}|[\da-fA-F]{4}|[\da-fA-F]{6}|[\da-fA-F]{8})$/);
 const unit = z.number().min(0).max(1);
@@ -27,11 +29,13 @@ export const layerSchema = z.discriminatedUnion('type', [
   }),
 ]);
 export const directionSchema = z.strictObject({
-  style: z.enum(['evidence', 'product']).default('product'),
+  style: z.enum(['evidence', 'product', 'system']).default('product'),
   showArchitecture: z.boolean().default(false),
+  cursor: cursorOptionsSchema.optional(),
+  system: systemOptionsSchema.optional(),
   fitRecordedDuration: z.boolean().default(true),
   theme: z.strictObject({
-    background: color.default('#eaf2ef'), foreground: color.default('#173e36'),
+    surface: color.default('#ffffff'), background: color.default('#eaf2ef'), foreground: color.default('#173e36'),
     accent: color.default('#2e7767'), muted: color.default('#59756c'),
     fontFamily: z.string().max(150).default('Arial, sans-serif'),
     displayFamily: z.string().max(150).default('Georgia, serif'),

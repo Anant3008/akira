@@ -1,0 +1,93 @@
+{
+  "title": "One order. Every handoff.",
+  "scenes": [
+    {
+      "id": "api-order",
+      "title": "Order accepted by the API",
+      "durationSeconds": 6,
+      "checks": [
+        {
+          "kind": "http",
+          "action": "submit-order",
+          "type": "value",
+          "equals": 202
+        }
+      ]
+    },
+    {
+      "id": "kafka-handoff",
+      "title": "Kafka contains an event for the submitted order",
+      "durationSeconds": 7,
+      "checks": [
+        {
+          "kind": "kafka",
+          "action": "observe-order-event",
+          "type": "value",
+          "field": "event",
+          "equals": "OrderCreated"
+        },
+        {
+          "type": "shared_identifier",
+          "left": {
+            "kind": "http",
+            "action": "submit-order",
+            "field": "orderId"
+          },
+          "right": {
+            "kind": "kafka",
+            "action": "observe-order-event",
+            "field": "orderId"
+          }
+        }
+      ]
+    },
+    {
+      "id": "worker-result",
+      "title": "The running worker reports processing the same order",
+      "durationSeconds": 9,
+      "checks": [
+        {
+          "kind": "docker_inspect",
+          "action": "inspect-worker",
+          "type": "value",
+          "field": "running",
+          "equals": true
+        },
+        {
+          "kind": "docker_logs",
+          "action": "observe-worker-log",
+          "type": "value",
+          "field": "status",
+          "equals": "processed"
+        },
+        {
+          "type": "shared_identifier",
+          "left": {
+            "kind": "kafka",
+            "action": "observe-order-event",
+            "field": "orderId"
+          },
+          "right": {
+            "kind": "docker_logs",
+            "action": "observe-worker-log",
+            "field": "orderId"
+          }
+        }
+      ]
+    },
+    {
+      "id": "worker-lifecycle",
+      "title": "Docker records the worker restart",
+      "durationSeconds": 4,
+      "checks": [
+        {
+          "kind": "docker_events",
+          "action": "observe-worker-events",
+          "type": "value",
+          "field": "lastAction",
+          "equals": "restart"
+        }
+      ]
+    }
+  ]
+}
