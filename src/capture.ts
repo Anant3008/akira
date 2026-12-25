@@ -179,15 +179,23 @@ export function loadCaptureProfile(path: string | undefined) {
       throw new Error('Could not read a valid capture profile from AKIRA_CAPTURE_PROFILE.');
     }
   }
+  const aliases = new Set<string>();
+  for (const action of actions.values()) {
+    if (action.kind !== 'browser') continue;
+    for (const request of action.requests) {
+      if (actions.has(request.action) || aliases.has(request.action)) {
+        throw new Error(`Browser HTTP alias "${request.action}" must have one owner and must not shadow a configured action.`);
+      }
+      aliases.add(request.action);
+    }
+  }
   const cwd = path ? dirname(resolve(path)) : process.cwd();
 
   return {
     list: () => {
       const list: {name:string;kind:Action['kind'];viaBrowser?:string}[]=Array.from(actions,([name,action])=>({name,kind:action.kind}));
       for(const [name,action] of actions) if(action.kind==='browser') for(const request of action.requests) {
-        const existing=list.find(item=>item.name===request.action&&item.kind==='http');
-        if(existing) existing.viaBrowser=name;
-        else list.push({name:request.action,kind:'http',viaBrowser:name});
+        list.push({name:request.action,kind:'http',viaBrowser:name});
       }
       return list;
     },

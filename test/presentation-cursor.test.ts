@@ -46,3 +46,35 @@ test('rejects missing clicks, premature context frames and gaps in the returning
   const gap=edits();gap[2].shots[0].mediaStartSeconds=3;
   expect(()=>compose(gap)).toThrow('continue an earlier action');
 });
+
+test('rejects two action cutaways sharing one result return',()=>{
+  const edit=edits();
+  edit[1].shots[0].browserPhase='action';
+  expect(()=>compose(edit)).toThrow('unmatched action');
+});
+
+test('rejects two result returns sharing one earlier action',()=>{
+  const edit=edits();
+  edit[1].shots[0].browserPhase='result';edit[1].shots[0].mediaStartSeconds=2;
+  expect(()=>compose(edit)).toThrow('earlier action');
+});
+
+test('return cannot replay source footage from before its paired action ends',()=>{
+  const edit=edits();edit[2].shots[0].mediaStartSeconds=1;
+  expect(()=>compose(edit)).toThrow('continue an earlier action');
+});
+
+test('allows separate action/result pairs for the same recording',()=>{
+  const repeatedPlan=storyboardSchema.parse({...plan,scenes:[...plan.scenes,...plan.scenes.map(scene=>({...scene,id:scene.id+'-again'}))]});
+  const edit=edits();
+  const repeatedEdit=editPlanSchema.parse([...edit,...edits().map(scene=>({...scene,sceneId:scene.sceneId+'-again'}))]);
+  expect(()=>composeDemo(sid,vid,repeatedPlan,verifyStoryboard(repeatedPlan,captures),undefined,captures,repeatedEdit,undefined,direction)).not.toThrow();
+});
+
+test('off-screen targets retain their scene position during editorial exits',()=>{
+  const c=compose(),shot=c.scenes[1].shots![0],start=c.scenes[1].startFrame;
+  shot.stage!.entities.find(entity=>entity.id==='inspect')!.x=1.2;
+  const point=stagePoint(c,start,start+24,'inspect');
+  expect(point.x).toBeGreaterThan(c.width);
+  expect(presentationCursorAt(c,start+24)).toMatchObject({...point,pulse:1});
+});

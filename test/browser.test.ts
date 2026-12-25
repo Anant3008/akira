@@ -21,8 +21,8 @@ test.skipIf(!process.env.AKIRA_CHROME_PATH)('captures an approved browser POST o
         else posts++;
         return response.writeHead(202, { 'content-type': 'application/json' }).end(JSON.stringify({ orderId: 'demo', secret: 'private' }));
       }
-      response.writeHead(200, { 'content-type': 'text/html' }).end(`<main id="screen" style="width:900px;height:400px">
-        <button id="create" onclick="Promise.all([fetch('/forbidden',{method:'POST'}).catch(()=>{}),fetch('/orders/demo',{method:'POST'}).then(r=>r.json()).then(o=>document.querySelector('#result').textContent=o.orderId)])">Create</button><p id="result"></p></main>`);
+      response.writeHead(200, { 'content-type': 'text/html' }).end(`<main id="screen" style="width:900px;height:400px;background:#faf5e9;color:#203040">
+        <button id="create" style="background:#315474" onclick="Promise.all([fetch('/forbidden',{method:'POST'}).catch(()=>{}),fetch('/orders/demo',{method:'POST'}).then(r=>r.json()).then(o=>document.querySelector('#result').textContent=o.orderId)])">Create</button><p id="result"></p></main>`);
     });
     try {
       server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -37,6 +37,7 @@ test.skipIf(!process.env.AKIRA_CHROME_PATH)('captures an approved browser POST o
       expect(captured.httpExchanges[0]).toMatchObject({ action: 'submit', method: 'POST', status: 202, body: { orderId: 'demo' }, identifiers: { orderId: 'demo' } });
       expect(JSON.stringify(captured.httpExchanges)).not.toContain('private');
       expect(captured.cursorMode).toBe('presentation');
+      expect(captured.visualTheme).toMatchObject({surface:'#faf5e9',foreground:'#203040',accent:'#315474'});
       expect(captured.cursorPath.some(p => p.action === 'click')).toBe(true);
       expect(captured.cursorPath.every((p, i, points) => i === 0 || p.timeMs >= points[i-1].timeMs)).toBe(true);
     } finally { server.close(); }

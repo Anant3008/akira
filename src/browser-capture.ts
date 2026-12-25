@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { maxBrowserVideoBytes, maxBrowserVideoMs } from './media.js';
+import { capturedThemeSchema } from './automatic-direction.js';
 import { createBrowserPerformer } from './browser-performance.js';
 import type { z } from 'zod';
 import type { browserRequestSchema, browserExchangeSchema, cursorSampleSchema } from './browser-network.js';
@@ -84,6 +85,24 @@ export async function captureBrowser(action: {
     });
     await region.scrollIntoViewIfNeeded();
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const visualTheme = capturedThemeSchema.parse(await region.evaluate(root => {
+      const css = (element: Element) => getComputedStyle(element);
+      const hex = (value: string, fallback: string) => {
+        const channels = value.match(/[\d.]+/g)?.map(Number);
+        if (!channels || channels.length < 3 || (channels.length > 3 && channels[3] < 1)) return fallback;
+        return '#'+channels.slice(0,3).map(n=>Math.round(n).toString(16).padStart(2,'0')).join('');
+      };
+      const style = css(root), body = css(document.body);
+      const background = hex(body.backgroundColor,'#ffffff');
+      const surface = hex(style.backgroundColor,background);
+      const ink = hex(style.color,'#173e36');
+      const control = root.querySelector('button, [role="button"], input[type="submit"]');
+      const heading = root.querySelector('h1, h2');
+      const font = (value: string) => value.slice(0,150);
+      return {background,surface,foreground:ink,muted:ink,
+        accent:control ? hex(css(control).backgroundColor,ink) : ink,
+        fontFamily:font(style.fontFamily),displayFamily:font(heading ? css(heading).fontFamily : style.fontFamily)};
+    }));
     const crop = cropRegion(await region.boundingBox());
     const documentTime = await page.evaluate(() => performance.timeOrigin);
     const checkRegion = async () => {
@@ -153,7 +172,7 @@ export async function captureBrowser(action: {
     if (!Number.isFinite(recordingMs) || recordingMs <= 0 || recordingMs > maxBrowserVideoMs ||
         (await stat(output)).size > maxBrowserVideoBytes) throw new Error('The browser recording exceeds its capture limits.');
     return { path: new URL(page.url()).pathname, fields, recordingMs, stepTimes, resultObservedMs: Math.min(recordingMs, resultObservedMs),
-      recordingStartedAt, httpExchanges, cursorMode: action.cursor ?? 'recorded', cursorPath,
+      visualTheme, recordingStartedAt, httpExchanges, cursorMode: action.cursor ?? 'recorded', cursorPath,
       captureStyle: 'natural', viewport: { width: bounds.width, height: bounds.height }, recording: await readFile(output, { signal }) };
   } finally {
     signal.removeEventListener('abort', close);

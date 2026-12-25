@@ -1,3 +1,4 @@
+import { automaticDirection, automaticShots } from './automatic-direction.js';
 import { z } from 'zod';
 import { cursorSampleSchema } from './browser-network.js';
 import { shotCursorSchema, validateCursorTracks } from './presentation-cursor.js';
@@ -199,6 +200,8 @@ export function composeDemo(storyboardId: string, verificationId: string, plan: 
   architecture?: Exploration, captures: CaptureArtifact[] = [], editPlan?: z.infer<typeof editPlanSchema>, story?: z.infer<typeof storySchema>, direction?: DemoDirection): DemoComposition {
   const storyboard = storyboardSchema.parse(plan);
   const report = reportSchema.parse(evidence);
+  const automatic = direction === undefined;
+  if (automatic) direction = { ...automaticDirection(captures, new Set(report.scenes.filter(s=>s.verified).flatMap(s=>s.checks.flatMap(c=>c.artifactIds)))), showArchitecture: Boolean(architecture) };
   const scenes: DemoComposition['scenes'] = [];
   const captured = new Map(captures.map((artifact) => [artifact.id, artifact]));
   const edits = new Map(editPlan?.map((edit) => [edit.sceneId, edit.shots]));
@@ -243,7 +246,8 @@ export function composeDemo(storyboardId: string, verificationId: string, plan: 
     const durationInFrames = seconds * fps;
     const systemDefault = direction?.style === 'system' && panels.some(panel => panel.source !== 'browser')
       ? [{ durationSeconds: seconds, checkIndexes: rows.map((_, index) => index), motion: 'fade' as const, mediaStartSeconds: 0, browserPhase: 'complete' as const, layout: 'system' as const }] : undefined;
-    const shots = planShots(scene.id, seconds, rows, panels, edits.get(scene.id) ?? systemDefault);
+    const defaults = automatic && !requestedShots ? automaticShots(seconds, rows, panels) : undefined;
+    const shots = planShots(scene.id, seconds, rows, panels, requestedShots ?? defaults ?? systemDefault);
     scenes.push({ id: scene.id, heading: scene.title, startFrame, durationInFrames, rows, panels, shots });
     startFrame += durationInFrames;
   }
@@ -319,21 +323,32 @@ export function captions(composition: DemoComposition): string {
   return [opening, introduction, ...scenes, closing].filter(Boolean).join('\n\n') + '\n';
 }
 
-function validateBrowserPhases(composition:DemoComposition) {
-  const shots=composition.scenes.flatMap(scene=>{let start=scene.startFrame;return (scene.shots??[]).map(shot=>{const item={scene,shot,start};start+=shot.durationInFrames;return item;});});
-  for(const current of shots) {
-    if(current.shot.browserPhase==='complete') continue;
-    const panels=current.scene.panels?.filter(p=>p.source==='browser'&&current.shot.artifactIds.includes(p.id))??[];
-    if(!panels.length) throw new Error('Browser phases require recorded browser evidence.');
-    for(const panel of panels) {
-      const action=shots.find(s=>s.start<current.start&&s.shot.browserPhase==='action'&&s.shot.artifactIds.includes(panel.id));
-      const result=shots.find(s=>s.start>current.start&&s.shot.browserPhase==='result'&&s.shot.artifactIds.includes(panel.id));
-      if(current.shot.browserPhase==='action') {
-        if(!result || current.shot.durationSeconds*1000 < (panel.stepTimes?.[0]?.actionMs??0)) throw new Error('An action cutaway must show the triggering action and have a later result.');
-      } else {
-        if(!action || current.shot.mediaStartSeconds > (action.shot.mediaStartSeconds??0)+action.shot.durationSeconds+1/composition.fps ||
-          (current.shot.mediaStartSeconds+current.shot.durationSeconds)*1000 < (panel.resultObservedMs??panel.recordingMs??0)) throw new Error('A result return must continue an earlier action and show its recorded result.');
+function validateBrowserPhases(composition: DemoComposition) {
+  const pending = new Map<string, { endSeconds: number }>();
+  for (const scene of composition.scenes) {
+    for (const shot of scene.shots ?? []) {
+      if (shot.browserPhase === 'complete') continue;
+      const panels = scene.panels?.filter(panel => panel.source === 'browser' && shot.artifactIds.includes(panel.id)) ?? [];
+      if (!panels.length) throw new Error('Browser phases require recorded browser evidence.');
+      for (const panel of panels) {
+        const endSeconds = shot.mediaStartSeconds + shot.durationSeconds;
+        if (shot.browserPhase === 'action') {
+          if (pending.has(panel.id)) throw new Error('A browser recording already has an unmatched action cutaway.');
+          const triggerSeconds = (panel.stepTimes?.[0]?.actionMs ?? 0) / 1000;
+          if (shot.mediaStartSeconds > triggerSeconds || endSeconds < triggerSeconds) {
+            throw new Error('An action cutaway must show the triggering action and have a later result.');
+          }
+          pending.set(panel.id, { endSeconds });
+        } else {
+          const action = pending.get(panel.id);
+          if (!action || Math.abs(shot.mediaStartSeconds - action.endSeconds) > 1 / composition.fps + 1e-9 ||
+              endSeconds * 1000 < (panel.resultObservedMs ?? panel.recordingMs ?? 0)) {
+            throw new Error('A result return must continue an earlier action and show its recorded result.');
+          }
+          pending.delete(panel.id);
+        }
       }
     }
   }
+  if (pending.size) throw new Error('An action cutaway must show the triggering action and have a later result.');
 }

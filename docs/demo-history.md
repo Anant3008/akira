@@ -1,5 +1,13 @@
 # Demo history
 
+## 2026-12-25 — Automatic direction preview
+
+Automatic composition now uses visual CSS metadata from verified browser captures, selects product playback and protocol-specific backend surfaces, and adds guided inspection clicks. Explicit direction and edit plans retain manual control. The earlier published Order desk video remains the manually directed reference; it was not replaced by this preview.
+
+The renderer was checked with reused Order desk captures, copied into a new session and reverified. Three local frames show generated API exchange, Kafka record and Docker state surfaces. These older captures lack theme metadata, so the preview uses a shared fallback palette. Browser integration tests separately exercise actual CSS color extraction. Preview artifacts are local-only under `.akira/automatic-direction/`.
+
+The full suite passed 41 tests before an additional focused regression was added for selecting a later valid theme after a legacy browser capture. Automatic layouts focus one backend observation per scene, and complex styling or unavailable fonts may need explicit direction. The reused storyboard's four-second browser budget cannot fit its full recording; preview reports result-caption timing warnings. Allocate enough source playback time or provide an explicit action/result edit. No new MP4 or listening review was produced in this evaluation.
+
 ## 2026-12-25 — Unified Order desk browser and backend demo
 
 [Watch the 24-second demo](demos/2026-12-25-order-desk-unified-cursor-demo.mp4) · [Poster](demos/2026-12-25-order-desk-unified-cursor-demo.jpg) · [Reproducible fixture](../examples/order-desk/README.md)
