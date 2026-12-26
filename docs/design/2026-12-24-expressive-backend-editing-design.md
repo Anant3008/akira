@@ -40,4 +40,4 @@ Test field binding provenance, entity identity and interpolation, transition bou
 
 ## Review status
 
-The user approved the design. The scene graph, evidence bindings, identity validation, camera and layer integration, transitions, preview boundaries and reusable example are implemented. A 33-second comparison was rendered from the reverified existing captures. The build and all 26 tests passed. The revised preview had no timing warnings. See [demo history](../../demo-history.md) for the video, changes, checks and remaining limitations.
+The user approved the design. The scene graph, evidence bindings, identity validation, camera and layer integration, transitions, preview boundaries and reusable example are implemented. A 33-second comparison was rendered from the reverified existing captures. The build and all 26 tests passed. The revised preview had no timing warnings. See [demo history](../demo-history.md) for the video, changes, checks and remaining limitations.

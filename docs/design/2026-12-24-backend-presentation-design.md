@@ -22,4 +22,4 @@ Capture fresh evidence from the distributed-orders fixture, verify the API respo
 
 ## Implemented result
 
-System presentation, structured observation metadata, event and correlation generation, source-specific work surfaces, caption cues and preview boundaries are implemented. The distributed evaluation produced a 33-second video using fresh verified captures. All 20 tests passed with browser checks enabled. See [demo history](../../demo-history.md) for the video, changes, validation and remaining limitations.
+System presentation, structured observation metadata, event and correlation generation, source-specific work surfaces, caption cues and preview boundaries are implemented. The distributed evaluation produced a 33-second video using fresh verified captures. All 20 tests passed with browser checks enabled. See [demo history](../demo-history.md) for the video, changes, validation and remaining limitations.

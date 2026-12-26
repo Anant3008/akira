@@ -1,5 +1,7 @@
 # Demo history
 
+Record each published demo and the changes that produced its final appearance. Add newer entries above older entries.
+
 ## 2026-12-26 — Evidence-linked backend experiment stories
 
 Added an experiment specification and ordered baseline, intervention, observation and outcome beats to storyboards. The specification records a bounded workload, initial conditions, intervention, conceptual anchor, measurements, evidence-linked criteria and limitations. Verification distinguishes supported criteria, observed mismatches and missing evidence. Numeric measurements retain actual values alongside declared units/windows. Composition preserves this assessment, uses beat purpose in automatic shot direction, labels expressive phases and can introduce the experiment question and conclude with support counts and a limitation.
@@ -53,8 +55,6 @@ The fixture containers were stopped after capture. Session data, source video an
 ### Limits
 
 Backend cursor gestures inspect captured evidence and do not issue backend commands. Backend timing is editorial. The fixture demonstrates one order through one API, Kafka topic and worker; it does not measure latency or establish runtime causation. The product theme is inherited from the supplied direction, and theme inheritance should be reviewed with each new project.
-
-Record each published demo and the changes that produced its final appearance. Add newer entries above older entries.
 
 ## 2026-12-24 — Expressive backend editing comparison
 
