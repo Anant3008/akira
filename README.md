@@ -100,6 +100,14 @@ For audio, generate an original soundtrack or effects through Sound, or use file
 
 Call `akira_preview_demo` during `EDITING` to review up to eight rendered frames and timing warnings. The returned candidate frame indexes let the harness inspect additional shots or transition moments. It can submit a revised composition and preview it again before starting the final render. The Codex Director skill includes the creative brief and review loop.
 
+## Edit a demo conversationally
+
+Ask the connected assistant to shorten a scene, focus the camera, change the theme, resize a static app context window or lower the soundtrack. `akira_edit_demo` applies validated changes to an existing composition and saves a new revision with its parent and request. Preview before rendering, and return to the parent to undo. See [natural-language editing](docs/natural-language-editing.md) for supported operations and limits.
+
+## Tell a backend experiment story
+
+Define the engineering question, bounded workload, intervention, success criteria and limitations in an experiment storyboard. Evidence-linked beats follow baseline → intervention → observation → outcome. Verification distinguishes supported criteria, failed observations and missing evidence, and retains actual numeric values with declared units and collection windows. See [backend experiments](docs/backend-experiments.md) and the [async handoff storyboard](examples/distributed-orders/experiment-storyboard.json). Existing capture tools execute configured actions; the plan does not generate a benchmark or run an intervention itself.
+
 ## Backend presentation
 
 Use `direction.style: "system"` to present verified backend behavior with a persistent component map and source-specific work surfaces. HTTP shots show the captured request method/path and response. Kafka shots show the matching record, partition and offset. Docker shots show observed container state, filtered structured logs and recorded lifecycle events. Terminal shots show the captured output and exit code.

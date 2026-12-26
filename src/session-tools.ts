@@ -1,3 +1,4 @@
+import {demoChangesSchema, editDemo} from './demo-editing.js';
 import { browserExchangeSchema } from './browser-network.js';
 import { directionSchema } from './direction.js';
 import { readFile, stat } from 'node:fs/promises';
@@ -5,7 +6,7 @@ import { resolve } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { actionNameSchema, captureKindSchema, loadCaptureProfile } from './capture.js';
-import { composeDemo, editPlanSchema, storySchema, verificationEvidenceIds } from './composition.js';
+import { composeDemo, compositionSchema, editPlanSchema, storySchema, verificationEvidenceIds } from './composition.js';
 import { explorationArtifactSchema, explorationSchema, validateExploration, validateProjectStoryboard } from './exploration.js';
 import { inspectRepository } from './repository.js';
 import { artifactSchema, idSchema, nextPhaseSchema, sessionSchema, SessionStore } from './session-store.js';
@@ -115,7 +116,7 @@ export function registerSessionTools(server: McpServer) {
   });
 
   server.registerTool('akira_submit_storyboard', {
-    description: 'Validate and save a storyboard during EXPLORING. Define scene checks before recording.',
+    description: 'Validate and save a storyboard during EXPLORING. For backend experiments include experiment (question, bounded workload, initialConditions, intervention, anchor, measurements, successCriteria and limitations), and an evidence-linked beat per scene ordered baseline, intervention, observation, outcome. Measurements reference numeric value checks; criteria reference outcome evidence. Define checks before recording. The plan does not execute the intervention.',
     inputSchema: sessionRef.extend({ storyboard: storyboardSchema }),
     outputSchema: artifactRef,
   }, ({ sessionId, storyboard }) => {
@@ -128,6 +129,8 @@ export function registerSessionTools(server: McpServer) {
     } else if (storyboard.explorationId) {
       throw new Error('A focused storyboard uses the requested workflow without a whole-project exploration.');
     }
+    const intervention=storyboard.experiment?.intervention.action;
+    if(intervention&&!profile().list().some(item=>item.kind===intervention.kind&&item.name===intervention.action))throw new Error('Experiment intervention must reference a configured capture action.');
     return result({ artifactId: sessions().saveArtifact(sessionId, 'Storyboard', storyboard, {
       phase: 'EXPLORING', source: 'storyboard',
     }) });
@@ -211,6 +214,23 @@ export function registerSessionTools(server: McpServer) {
     return result({ artifactId: sessions().saveArtifact(sessionId, 'Composition', composition, {
       phase: 'EDITING', source: 'composition',
     }) });
+  });
+
+  server.registerTool('akira_edit_demo', {
+    description: 'Revise a saved composition during EDITING. Translate the user natural-language instruction into explicit changes: shot duration, editorial title/subtitle, theme, camera focus on an entity or coordinates, static entity geometry, or music volume. Read the composition to resolve scene IDs, zero-based shot indexes and entity IDs. Ask for clarification when a target is ambiguous; do not guess. Keep changes limited to the instruction. Unsupported requests require compose_demo or an explanation, not silent partial edits. The tool validates changes against the original storyboard and evidence, saves a new revision and keeps its parent. Preview the returned composition before rendering. It does not call another language model or recapture actions.',
+    inputSchema:sessionRef.extend({compositionId:idSchema,instruction:z.string().trim().min(1).max(2000),changes:demoChangesSchema}),
+    outputSchema:artifactRef.extend({parentCompositionId:idSchema,appliedChanges:demoChangesSchema}),
+  },({sessionId,compositionId,instruction,changes})=>{
+    const session=sessions().get(sessionId),base=sessions().readArtifact(sessionId,compositionId);
+    if(session.status!=='active'||session.phase!=='EDITING'||base.source!=='composition'||base.data.storyboardId!==session.storyboardId||base.data.verificationId!==session.verificationId)throw new Error('Editing requires a current verified composition in an active EDITING session.');
+    const plan=storyboardSchema.parse(sessions().readArtifact(sessionId,session.storyboardId!).data);
+    const report=sessions().readArtifact(sessionId,session.verificationId!).data;
+    const architecture=plan.explorationId?explorationArtifactSchema.parse(sessions().readArtifact(sessionId,plan.explorationId).data).exploration:undefined;
+    const captures=verificationEvidenceIds(report).map(id=>sessions().readArtifact(sessionId,id));
+    const composition=editDemo(compositionSchema.parse(base.data),changes,plan,report,architecture,captures);
+    composition.revision={parentCompositionId:compositionId,instruction,changes};
+    const artifactId=sessions().saveArtifact(sessionId,'Edited composition',composition,{phase:'EDITING',source:'composition'});
+    return result({artifactId,parentCompositionId:compositionId,appliedChanges:changes});
   });
 
   server.registerTool('akira_preview_demo', {

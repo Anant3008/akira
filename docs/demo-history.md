@@ -1,5 +1,25 @@
 # Demo history
 
+## 2026-12-26 — Evidence-linked backend experiment stories
+
+Added an experiment specification and ordered baseline, intervention, observation and outcome beats to storyboards. The specification records a bounded workload, initial conditions, intervention, conceptual anchor, measurements, evidence-linked criteria and limitations. Verification distinguishes supported criteria, observed mismatches and missing evidence. Numeric measurements retain actual values alongside declared units/windows. Composition preserves this assessment, uses beat purpose in automatic shot direction, labels expressive phases and can introduce the experiment question and conclude with support counts and a limitation.
+
+A [worked async handoff storyboard](../examples/distributed-orders/experiment-storyboard.json) uses existing configured capture actions. The producer, reviewer and directing skill now plan and assess backend behavior through engineering questions. This work also fixed truncated generated entity IDs that could collide for artifacts sharing a UUID prefix; full artifact IDs now identify generated evidence entities.
+
+The build and all 63 tests passed. Coverage includes invalid and reordered beats, ungrounded criteria, missing outcome evidence, numeric measurement validation, failed observations, raw numeric mismatches and legacy storyboard compatibility. A local preview reused historical backend captures with provenance and reverified them against an experiment plan. The local workload description uses their actual order ID. Four frames cover setup, baseline, matching event and conclusion; the preview returned no timing warnings. The initial long question crowded the service map, so experiment heading typography was adjusted before the final preview.
+
+This is a historical-evidence presentation evaluation, not a newly executed experiment. No new MP4 or listening review was produced. Local supporting files are in `.akira/experiment-planning/`. The existing published videos are preserved. This first version provides the planning and evidence contract; it does not execute load tests or interventions, validate physical units/sampling windows, calculate statistical comparisons, or invent queue charts. Criterion descriptions must faithfully reflect their referenced equality and identifier checks.
+
+## 2026-12-25 — Conversational editing preview
+
+Added `akira_edit_demo` for validated revisions of saved compositions. The connected assistant maps requests to explicit duration, editorial text, theme, camera, static geometry and soundtrack-volume operations. Each revision keeps its parent ID, original instruction and applied changes. Recomposition retains verified evidence, checks budgets and animation timing, and rejects cuts that hide recorded browser results.
+
+The existing automatic Order desk composition was revised through MCP with a warm cream palette, a new API shot title, a narrower response surface and a closer camera. Two local preview frames show the changed API shot and shared Kafka styling. The original composition remains available. Preview artifacts are local-only under `.akira/natural-language-editing/`. The published Order desk MP4 was not replaced.
+
+The full suite passed 56 tests, including compound-edit validation, parent immutability, evidence preservation, browser-result protection and an MCP revision round trip. Visual inspection covered the two edited previews. Their timing report retains the original browser scene's insufficient-result-hold warning; this edit did not alter its duration. No new MP4 or listening review was produced. Subsequent focused checks cover preserving backend ordering and rejecting duration changes that would leave timed effects misaligned.
+
+Natural-language interpretation comes from the connected assistant. Server validation checks the resulting operations and evidence constraints; it does not independently prove that operations match the prose. Animated targets, new evidence and scene restructuring continue through explicit composition or capture tools. See [editing instructions](natural-language-editing.md).
+
 ## 2026-12-25 — Automatic direction preview
 
 Automatic composition now uses visual CSS metadata from verified browser captures, selects product playback and protocol-specific backend surfaces, and adds guided inspection clicks. Explicit direction and edit plans retain manual control. The earlier published Order desk video remains the manually directed reference; it was not replaced by this preview.

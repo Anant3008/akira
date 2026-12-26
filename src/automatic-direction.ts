@@ -22,10 +22,10 @@ export function automaticShots(seconds: number, rows: DemoComposition['scenes'][
           ...(focus && {focusArtifactId:focus.id, cursor:{mode:'guided' as const,keyframes:[
             {timeSeconds:0,target:'inspect',action:'move' as const,offsetX:.5,offsetY:.5},
             {timeSeconds:Math.min(.7,seconds/4),target:'inspect',action:'click' as const,offsetX:.5,offsetY:.5},
-            {timeSeconds:seconds*.7,target:'evidence-'+focus.id.replaceAll('-','').slice(0,12),action:'move' as const,offsetX:.5,offsetY:.5}]},
+            {timeSeconds:seconds*.7,target:'evidence-'+focus.id,action:'move' as const,offsetX:.5,offsetY:.5}]},
             stage:backendStageSchema.parse({map:'compact',transitionSeconds:Math.min(.7,seconds),entities:[
               {id:'inspect',type:'text',text:`Inspect captured ${focus.source} evidence`,x:.07,y:.23,width:.86,height:.07,fontSize:24},
-              {id:'evidence-'+focus.id.replaceAll('-','').slice(0,12),type:'surface',artifactId:focus.id,
+              {id:'evidence-'+focus.id,type:'surface',artifactId:focus.id,
                 view:focus.source==='http'?'exchange':focus.source==='kafka'?'record':focus.observation?.kind==='docker_logs'?'log':focus.observation?.kind==='docker_events'?'lifecycle':focus.source==='docker'?'state':'payload',
                 x:.05,y:.34,width:.90,height:.53,revealOnClick:'inspect'}]})})}];
 

@@ -61,15 +61,17 @@ export function SystemStage({ composition }: { composition: DemoComposition }) {
   const transitionStart = closing ? closingStart : opening ? 0 : shotStart;
   const transitioning = transitionStart > 0 && frame < transitionStart + 10;
   const entrance = transitioning ? ramp(frame, transitionStart, 10) : 1;
-  const title = opening ? composition.direction?.openingTitle ?? composition.title : closing ? composition.direction?.closingTitle ?? 'The result, connected.' : shot?.title ?? currentScene?.heading;
-  const subtitle = opening ? composition.direction?.openingDetail : closing ? composition.direction?.closingDetail : shot?.subtitle;
+  const title = opening ? composition.direction?.openingTitle ?? composition.experiment?.specification.question ?? composition.title : closing ? composition.direction?.closingTitle ?? (composition.experiment ? 'What the experiment supports' : 'The result, connected.') : shot?.title ?? currentScene?.heading;
+  const experiment = composition.experiment;
+  const subtitle = opening ? composition.direction?.openingDetail ?? (experiment ? `${experiment.specification.workload.description} ${experiment.specification.workload.bounds}`.slice(0,240) : undefined)
+    : closing ? composition.direction?.closingDetail ?? (experiment ? `${composition.closing?.caption ?? ''} Limit: ${experiment.specification.limitations[0]}`.slice(0,260) : undefined) : shot?.subtitle;
   const panelStyle: CSSProperties = { position: 'absolute', left: 60, right: 60, top, bottom: 78, borderRadius: 16, overflow: 'hidden',
     background: palette.surface, border: `1px solid ${palette.foreground}20`, boxShadow: '0 22px 60px #00000035', display: 'flex', flexDirection: 'column' };
   return <AbsoluteFill>
     {transitioning && <Freeze frame={transitionStart - 1}><SystemStage composition={composition} /></Freeze>}
     <AbsoluteFill style={{ background: palette.background, color: palette.foreground, fontFamily: timeline.options.appearance==='inherit' ? composition.direction?.theme.fontFamily : 'Arial, sans-serif', opacity: entrance }}>
     <div style={{ position: 'absolute', left: 60, top: 25, color: palette.muted, fontSize: 15, letterSpacing: 1.2 }}>{composition.title}</div>
-    <div style={{ position: 'absolute', left: 60, top: 55, fontFamily:timeline.options.appearance==='inherit' ? composition.direction?.theme.displayFamily : undefined,fontSize: 37, letterSpacing: -1.1, fontWeight: 600 }}>{title}</div>
+    <div style={{ position: 'absolute', left: 60, top: 55, fontFamily:timeline.options.appearance==='inherit' ? composition.direction?.theme.displayFamily : undefined,fontSize: experiment && (title?.length ?? 0)>65 ? 26 : 37, maxWidth:1160, lineHeight:1.1, letterSpacing: -1.1, fontWeight: 600 }}>{title}</div>
     <div style={{ position: 'absolute', right: 60, top: 29, fontSize: 13, color: palette.muted }}>EVIDENCE REPLAY · EDITORIAL TIMING</div>
     <svg width="1280" height={top} style={{ position: 'absolute', inset: 0 }}>
       {timeline.links.map((link,index) => {
@@ -102,7 +104,7 @@ export function SystemStage({ composition }: { composition: DemoComposition }) {
       <span style={{ marginLeft: 'auto', color: palette.muted, fontSize: 12 }}>Seen in {matchedSources.size} {matchedSources.size === 1 ? 'service' : 'services'}</span>
     </div>}
     {opening || closing ? <div style={{ ...panelStyle, justifyContent: 'center', padding: '28px 40px', boxSizing: 'border-box', background: `linear-gradient(115deg, ${palette.surface}, ${palette.background})` }}>
-      <div style={{ color: accent, fontFamily: mono, fontSize: 18 }}>{opening ? 'One request. A connected system.' : 'Captured from the running system.'}</div>
+      <div style={{ color: accent, fontFamily: mono, fontSize: 18 }}>{opening ? (experiment ? 'Experiment setup.' : 'One request. A connected system.') : 'Captured from the running system.'}</div>
       <div style={{ fontSize: 45, lineHeight: 1.15, maxWidth: 940, marginTop: 20, letterSpacing: -1 }}>{subtitle ?? (opening ? 'Follow the request, the event, and the worker result.' : composition.closing?.caption)}</div>
       {closing && trace && <div style={{ marginTop: 28, fontFamily: mono, color: accent, fontSize: 22 }}>{currentLink?.field ?? 'Identifier'} = {trace}</div>}
     </div> : <div style={panelStyle}>

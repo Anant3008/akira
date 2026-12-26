@@ -1,3 +1,4 @@
+import {experimentSchema,narrativeBeatSchema,experimentAssessmentSchema,assessExperiment} from './experiment.js';
 import { automaticDirection, automaticShots } from './automatic-direction.js';
 import { z } from 'zod';
 import { cursorSampleSchema } from './browser-network.js';
@@ -19,6 +20,7 @@ const proof = z.object({
 const reportSchema = z.object({
   outcome: z.enum(['complete', 'partial']),
   scenes: z.array(z.object({ id: z.string(), verified: z.boolean(), checks: z.array(proof) })),
+  experiment:experimentAssessmentSchema.optional(),
 });
 
 const rowSchema = z.object({ label: z.string(), value: z.string(), artifactIds: z.array(z.uuid()) });
@@ -59,6 +61,7 @@ const shotSchema = shotInputSchema.extend({
   artifactIds: z.array(z.uuid()),
 });
 const sceneSchema = z.object({
+  beat: narrativeBeatSchema.optional(),
   id: z.string(), heading: z.string(), startFrame: z.number().int().nonnegative(),
   durationInFrames: z.number().int().positive(), rows: z.array(rowSchema).min(1).max(8),
   panels: z.array(panelSchema).optional(),
@@ -66,6 +69,8 @@ const sceneSchema = z.object({
 });
 
 export const compositionSchema = z.object({
+  experiment: z.object({specification:experimentSchema,assessment:experimentAssessmentSchema}).optional(),
+  revision: z.object({parentCompositionId:z.uuid(),instruction:z.string().min(1).max(2000),changes:z.array(z.json()).max(32)}).optional(),
   direction: directionSchema.optional(),
   backend: backendTimelineSchema.optional(),
   title: z.string(), outcome: reportSchema.shape.outcome, totalScenes: z.number().int().positive(),
@@ -200,6 +205,7 @@ export function composeDemo(storyboardId: string, verificationId: string, plan: 
   architecture?: Exploration, captures: CaptureArtifact[] = [], editPlan?: z.infer<typeof editPlanSchema>, story?: z.infer<typeof storySchema>, direction?: DemoDirection): DemoComposition {
   const storyboard = storyboardSchema.parse(plan);
   const report = reportSchema.parse(evidence);
+  const assessment = storyboard.experiment ? assessExperiment(storyboard.experiment,report.scenes) : undefined;
   const automatic = direction === undefined;
   if (automatic) direction = { ...automaticDirection(captures, new Set(report.scenes.filter(s=>s.verified).flatMap(s=>s.checks.flatMap(c=>c.artifactIds)))), showArchitecture: Boolean(architecture) };
   const scenes: DemoComposition['scenes'] = [];
@@ -239,22 +245,25 @@ export function composeDemo(storyboardId: string, verificationId: string, plan: 
     });
     const recordedSeconds = Math.max(0, ...panels.filter(panel => panel.source === 'browser').map(panel => (panel.recordingMs ?? 0) / 1000));
     const requestedShots = edits.get(scene.id);
-    const seconds = direction && ['product','system'].includes(direction.style) && direction.fitRecordedDuration && recordedSeconds
-      ? requestedShots ? requestedShots.reduce((total, shot) => total + shot.durationSeconds, 0)
-        : Math.min(scene.durationSeconds, Math.ceil(recordedSeconds + 0.4)) : scene.durationSeconds;
+    const fitRecording = direction && ['product', 'system'].includes(direction.style) && direction.fitRecordedDuration && recordedSeconds > 0;
+    let seconds = scene.durationSeconds;
+    if (direction?.allowShorterScenes || fitRecording) {
+      if (requestedShots) seconds = requestedShots.reduce((total, shot) => total + shot.durationSeconds, 0);
+      else if (fitRecording) seconds = Math.min(scene.durationSeconds, Math.ceil(recordedSeconds + 0.4));
+    }
     if (seconds > scene.durationSeconds) throw new Error('Directed shots exceed the planned scene budget.');
     const durationInFrames = seconds * fps;
     const systemDefault = direction?.style === 'system' && panels.some(panel => panel.source !== 'browser')
       ? [{ durationSeconds: seconds, checkIndexes: rows.map((_, index) => index), motion: 'fade' as const, mediaStartSeconds: 0, browserPhase: 'complete' as const, layout: 'system' as const }] : undefined;
-    const defaults = automatic && !requestedShots ? automaticShots(seconds, rows, panels) : undefined;
+    const defaults = automatic && !requestedShots ? automaticShots(seconds, rows, panels).map(shot=>({...shot,title:scene.title,...(scene.beat&&{subtitle:scene.beat.purpose})})) : undefined;
     const shots = planShots(scene.id, seconds, rows, panels, requestedShots ?? defaults ?? systemDefault);
-    scenes.push({ id: scene.id, heading: scene.title, startFrame, durationInFrames, rows, panels, shots });
+    scenes.push({ ...(scene.beat&&{beat:scene.beat}), id: scene.id, heading: scene.title, startFrame, durationInFrames, rows, panels, shots });
     startFrame += durationInFrames;
   }
   const closingScene = story && scenes.find((scene) => scene.id === story.closingSceneId);
   const closingRow = story && closingScene?.rows[story.closingCheckIndex];
   if (story && !closingRow) throw new Error('Closing takeaway must reference a verified scene check.');
-  const closing = story && closingRow && { caption: observationCaption(closingRow, closingScene?.panels), value: closingRow.value,
+  const closing = story && closingRow && { caption: storyboard.experiment && assessment ? `Experiment criteria: ${assessment.criteria.filter(c=>c.status==='supported').length} of ${assessment.criteria.length} supported. See the evidence and limitations.` : observationCaption(closingRow, closingScene?.panels), value: closingRow.value,
     sceneId: story.closingSceneId, checkIndex: story.closingCheckIndex, durationInFrames: story.closingSeconds * fps };
   const totalFrames = startFrame + (closing?.durationInFrames ?? 0);
   if (architecture && totalFrames > architecture.durationSeconds * fps) {
@@ -263,7 +272,7 @@ export function composeDemo(storyboardId: string, verificationId: string, plan: 
   if (!scenes.length || totalFrames > fps * maxDurationSeconds) {
     throw new Error('A local export requires verified scenes totaling between 1 and 120 seconds.');
   }
-  const composition = compositionSchema.parse({ direction, title: storyboard.title, outcome: report.outcome, explorationId: storyboard.explorationId, overview,
+  const composition = compositionSchema.parse({ ...(storyboard.experiment&&assessment&&{experiment:{specification:storyboard.experiment,assessment}}), direction, title: storyboard.title, outcome: report.outcome, explorationId: storyboard.explorationId, overview,
     opening, closing, totalScenes: storyboard.scenes.length, storyboardId, verificationId, fps, width: 1280, height: 720,
     durationInFrames: totalFrames, scenes });
   if (direction?.style === 'system' || scenes.some(scene => scene.shots?.some(shot => shot.layout === 'system' || shot.stage))) {

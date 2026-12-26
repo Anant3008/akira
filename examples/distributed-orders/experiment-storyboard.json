@@ -1,0 +1,19 @@
+{
+  "title": "Follow one accepted order",
+  "experiment": {
+    "question": "Does an accepted order have a matching Kafka event and completed worker result?",
+    "workload": {"description":"Submit one demo order through the local API.","bounds":"One POST for demo-run-001 on an isolated local fixture; no load or failure injection."},
+    "initialConditions":["The disposable Compose stack is healthy and the worker is running.","Use a fresh order ID consistently in the profile and storyboard to avoid matching an earlier run."],
+    "intervention":{"description":"Submit the one configured order request.","action":{"kind":"http","action":"submit-order"}},
+    "anchor":{"kind":"request","label":"The same demo order ID across API, Kafka and worker evidence"},
+    "measurements":[{"id":"worker-restarts","label":"Worker restart count at baseline","unit":"restarts","collectionWindow":"One container inspection before submitting the order.","evidence":{"sceneId":"baseline","checkIndex":1}}],
+    "successCriteria":[{"id":"accepted-and-processed","description":"The API accepts the order and its identifier matches the event and processed worker log.","evidence":[{"sceneId":"submit","checkIndex":0},{"sceneId":"event","checkIndex":1},{"sceneId":"result","checkIndex":0},{"sceneId":"result","checkIndex":1}]}],
+    "limitations":["One local order does not establish throughput, latency, reliability under load or loss-free delivery.","Matching identifiers demonstrate correlation; the video timing is editorial and is not a distributed trace."]
+  },
+  "scenes":[
+    {"id":"baseline","title":"Establish the worker baseline","durationSeconds":4,"beat":{"phase":"baseline","purpose":"Check the worker before introducing the order.","transition":"Now submit one bounded request.","evidenceCheckIndexes":[0,1]},"checks":[{"type":"value","kind":"docker_inspect","action":"inspect-worker","field":"running","equals":true},{"type":"value","kind":"docker_inspect","action":"inspect-worker","field":"restartCount","equals":0}]},
+    {"id":"submit","title":"Introduce one order","durationSeconds":4,"beat":{"phase":"intervention","purpose":"Observe whether the API accepts this request.","transition":"Follow its identifier into the event capture.","evidenceCheckIndexes":[0]},"checks":[{"type":"value","kind":"http","action":"submit-order","equals":202}]},
+    {"id":"event","title":"Find the matching event","durationSeconds":6,"beat":{"phase":"observation","purpose":"Check the event type and its relationship to the API order.","transition":"Look for the same identifier in the worker result.","evidenceCheckIndexes":[0,1]},"checks":[{"type":"value","kind":"kafka","action":"observe-order-event","field":"event","equals":"OrderCreated"},{"type":"shared_identifier","left":{"kind":"http","action":"submit-order","field":"orderId"},"right":{"kind":"kafka","action":"observe-order-event","field":"orderId"}}]},
+    {"id":"result","title":"Assess the worker outcome","durationSeconds":6,"beat":{"phase":"outcome","purpose":"Check the worker result against the original criterion.","transition":"Conclude only what this one-order experiment supports.","evidenceCheckIndexes":[0,1]},"checks":[{"type":"value","kind":"docker_logs","action":"observe-worker-log","field":"status","equals":"processed"},{"type":"shared_identifier","left":{"kind":"kafka","action":"observe-order-event","field":"orderId"},"right":{"kind":"docker_logs","action":"observe-worker-log","field":"orderId"}}]}
+  ]
+}

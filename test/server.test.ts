@@ -1,3 +1,4 @@
+import {compositionSchema} from '../src/composition.js';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -282,6 +283,24 @@ test('builds a whole-project composition with cited architecture and verified ru
         overview: { durationInFrames: 120, components: [{ id: 'api' }, { id: 'cli' }] },
         scenes: [{ startFrame: 120 }, { startFrame: 144 }],
       } });
+      const parent=compositionSchema.parse((saved.structuredContent as {data:unknown}).data);
+      const parentId=artifactIdResult.parse(composition.structuredContent).artifactId;
+      const edited=await client.callTool({name:'akira_edit_demo',arguments:{sessionId,compositionId:parentId,
+        instruction:'Use a cream surface and call the first scene API inspection.',changes:[
+          {type:'theme',theme:{surface:'#fffaf0'}},{type:'text',sceneId:parent.scenes[0].id,shotIndex:0,title:'API inspection'}]}});
+      expect(edited.isError).not.toBe(true);
+      expect(edited.structuredContent).toMatchObject({parentCompositionId:parentId});
+      const revised=await client.callTool({name:'akira_get_artifact',arguments:{sessionId,...artifactIdResult.parse(edited.structuredContent)}});
+      expect(revised.structuredContent).toMatchObject({source:'composition',data:{revision:{parentCompositionId:parentId},
+        direction:{theme:{surface:'#fffaf0'}},scenes:[{shots:[{title:'API inspection'}]},{}]}});
+      const unchanged=await client.callTool({name:'akira_get_artifact',arguments:{sessionId,artifactId:parentId}});
+      expect(unchanged.structuredContent).toEqual(saved.structuredContent);
+      const before=await client.callTool({name:'akira_get_session',arguments:{sessionId}});
+      const rejected=await client.callTool({name:'akira_edit_demo',arguments:{sessionId,compositionId:parentId,instruction:'Edit a missing scene',changes:[{type:'text',sceneId:'missing',shotIndex:0,title:'Oops'}]}});
+      expect(rejected.isError).toBe(true);
+      const after=await client.callTool({name:'akira_get_session',arguments:{sessionId}});
+      expect(after.structuredContent).toEqual(before.structuredContent);
+
     }, dataDir, profile, dataDir);
   } finally {
     httpServer.close();

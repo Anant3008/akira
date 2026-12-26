@@ -166,7 +166,7 @@ export function ExpressiveBackendStage({ composition, scene, shot, startFrame, f
         {layers}
       </div>
     </div>
-    <div style={{position:'absolute',left:60,top:20,fontSize:14,color:palette.muted,letterSpacing:1}}>{composition.title}</div>
+    <div style={{position:'absolute',left:60,top:20,fontSize:14,color:palette.muted,letterSpacing:1}}>{scene.beat ? `${scene.beat.phase.toUpperCase()} · ${composition.title}` : composition.title}</div>
     <div style={{position:'absolute',left:60,top:48,right:60,fontFamily:timeline.options.appearance==='inherit' ? composition.direction?.theme.displayFamily : undefined,fontSize:40,letterSpacing:-1,fontWeight:600,lineHeight:1.1}}>{shot.title ?? scene.heading}</div>
     <div style={{position:'absolute',right:60,top:22,color:palette.muted,fontSize:12}}>{shot.cursor?.mode==='recorded' ? 'RECORDED BROWSER INTERACTION' : shot.cursor?.mode==='guided' ? 'GUIDED INSPECTION · CAPTURED EVIDENCE' : 'EVIDENCE REPLAY · EDITORIAL TIMING'}</div>
     {stage.map!=='hidden' && <div style={{position:'absolute',top:stage.map==='full' ? 100 : 94,right:60,left:stage.map==='full' ? 60 : undefined,display:'flex',gap:10,justifyContent:'flex-end'}}>

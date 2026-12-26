@@ -1,3 +1,4 @@
+import {experimentSchema,narrativeBeatSchema,validateExperiment,assessExperiment} from './experiment.js';
 import { z } from 'zod';
 import { actionNameSchema, captureKindSchema as kind } from './capture.js';
 
@@ -25,16 +26,18 @@ const checkSchema = z.discriminatedUnion('type', [
 export const storyboardSchema = z.strictObject({
   title: z.string().trim().min(1).max(120),
   explorationId: z.uuid().optional(),
+  experiment: experimentSchema.optional(),
   scenes: z.array(z.strictObject({
     id: actionNameSchema,
     workflowId: actionNameSchema.optional(),
     title: z.string().trim().min(1).max(120),
     durationSeconds: z.number().int().min(1).max(600),
+    beat: narrativeBeatSchema.optional(),
     checks: z.array(checkSchema).min(1).max(8),
   })).min(1).max(12).refine((scenes) => new Set(scenes.map((scene) => scene.id)).size === scenes.length, {
     message: 'Scene IDs must be unique.',
   }),
-});
+}).superRefine(validateExperiment);
 
 type Storyboard = z.infer<typeof storyboardSchema>;
 
@@ -103,5 +106,5 @@ export function verifyStoryboard(storyboard: Storyboard, artifacts: { id: string
   const outcome = verifiedCount === scenes.length ? 'complete' : verifiedCount > 0 ? 'partial' : 'blocked';
   const recovery = outcome === 'complete' ? null
     : 'Inspect the failed checks and return to RECORDING to recapture missing or mismatched observations.';
-  return { outcome, scenes, recovery };
+  return { outcome, scenes, recovery, ...(storyboard.experiment && {experiment:assessExperiment(storyboard.experiment,scenes)}) };
 }

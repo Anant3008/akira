@@ -33,6 +33,7 @@ export const directionSchema = z.strictObject({
   showArchitecture: z.boolean().default(false),
   cursor: cursorOptionsSchema.optional(),
   system: systemOptionsSchema.optional(),
+  allowShorterScenes: z.boolean().optional(),
   fitRecordedDuration: z.boolean().default(true),
   theme: z.strictObject({
     surface: color.default('#ffffff'), background: color.default('#eaf2ef'), foreground: color.default('#173e36'),

@@ -53,3 +53,9 @@ The [expressive storyboard](expressive-storyboard.json) plans the same API, Kafk
 Use the service IDs `orders-api`, `orders-topic` and `worker` in direction.system.services, matching the mappings shown above. Reserve four seconds for the opening and three for the closing. The runtime scenes total 26 seconds, producing a 33-second comparison. Use the final worker status check as the closing evidence. The factory demonstrates free entity placement, persistent field identity, captured-value bindings, camera movement and transform keyframes.
 
 The [backend editing guide](../../docs/backend-editing.md) documents the primitives and validation. The comparison uses a previously recorded order so the effect of the edit can be assessed against the earlier backend demo.
+
+## Experiment narrative
+
+Use [experiment-storyboard.json](experiment-storyboard.json) to explain the engineering question through baseline, intervention, observation and outcome beats. Capture `inspect-worker` before submitting the order, then collect the matching event and worker log. The declared baseline expects a running worker with zero restarts, so arrange a fresh disposable fixture or change the predeclared baseline before capture. Use a fresh order ID consistently in local profile and storyboard copies. Do not reuse an old message as evidence of a newly submitted order.
+
+This storyboard assesses one correlated handoff. It does not claim a throughput improvement or loss-free delivery. See [backend experiment planning](../../docs/backend-experiments.md) for the specification, criterion statuses, measurement limitations and directing workflow.
